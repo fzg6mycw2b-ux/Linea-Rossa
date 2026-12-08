@@ -110,7 +110,7 @@ buildComposer();
 const perf = { acc: 0, n: 0, t: 0 };
 function adaptResolution(ms) {
   if (warping || document.hidden || perf.testing) return;
-  perf.acc += ms; perf.n++; perf.t += ms;
+  perf.acc += Math.min(ms, 100); perf.n++; perf.t += ms; // capped: a one-off stall (shaders compiling as a race loads) can't drag the average down alone
   if (perf.t < 2000) return;
   const avg = perf.acc / perf.n; perf.acc = perf.n = perf.t = 0; perf.last = avg;
   const prev = resScale;
@@ -207,6 +207,7 @@ function clearSession() {
 }
 
 function startSession() {
+  perf.acc = perf.n = perf.t = 0; // judge the frame rate on the race, not the menu
   audio.init(); audio.setVolume(S.volume);
   if (menuVoice) { menuVoice.dispose(); menuVoice = null; }
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
@@ -944,7 +945,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const ms = now - last;
   const dt = Math.min(0.05, ms / 1000); last = now;
-  if (!warping) { update(dt, input.read()); adaptResolution(ms); }
+  if (!warping) { adaptResolution(ms); update(dt, input.read()); } // resize first: a canvas resized after drawing shows a black frame
 }
 function update(dt, inp) {
   const ed = inp.edges;
@@ -1011,8 +1012,8 @@ function menuFrame(dt) {
   const L = document.querySelector('.menu-left').getBoundingClientRect(), R = document.querySelector('.menu-car').getBoundingClientRect();
   const t = Math.tan(19 * Math.PI / 180), len = (showcase.dims ? showcase.dims.length : 4.7) + 0.6;
   let cx = w / 2, cy = h / 2, r;
-  if (w > 720) {
-    const free = Math.max(260, R.left - L.right);
+  if (w > h) { // landscape: the gap between the two columns
+    const free = Math.max(150, R.left - L.right);
     cx = (L.right + R.left) / 2;
     r = len * w / (0.9 * free * 2 * t * (w / h));
   } else {
