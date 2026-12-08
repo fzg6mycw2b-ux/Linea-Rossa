@@ -233,3 +233,7 @@ h3:first-child { margin-top: 0; }
 .tc-arrow { flex: 1; border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(10, 10, 12, 0.42); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); border-radius: 22px; display: grid; place-items: center; pointer-events: none; }
 .tc-arrow.on { background: rgba(210, 20, 42, 0.5); border-color: rgba(255, 255, 255, 0.5); }
 .tc-arrow svg { width: 44px; height: 44px; fill: rgba(255, 255, 255, 0.85); }
+
+.perf-btn { padding: 6px 16px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.08); color: inherit; font: 700 14px var(--body); }
+.perf-out { margin: 4px 0 0; font: 11px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; color: var(--mute, rgba(255,255,255,0.6)); }
+.perf-out:empty { display: none; }

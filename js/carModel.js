@@ -1,4 +1,5 @@
 import * as THREE from '../lib/build/three.module.min.js';
+import { mergeGeometries } from '../lib/jsm/utils/BufferGeometryUtils.js';
 
 // Procedural car model built from the side-profile in the car spec.
 // Model space: +z forward, +y up, +x = LEFT side of the car. Origin = centre of gravity at ground level.
@@ -47,18 +48,6 @@ function extrudeSide(pts, width, bevel) {
   return weld(geo);
 }
 
-function lerpProfile(list, x) {
-  // y at longitudinal position x along the upper line of a profile (list sorted by x for the top part)
-  for (let i = 1; i < list.length; i++) {
-    const a = list[i - 1], b = list[i];
-    if ((x >= a[0] && x <= b[0]) || (x <= a[0] && x >= b[0])) {
-      const f = (x - a[0]) / ((b[0] - a[0]) || 1e-6);
-      return a[1] + (b[1] - a[1]) * f;
-    }
-  }
-  return list[list.length - 1][1];
-}
-
 // soft dark blob under the car so it sits on the road even where the shadow map is coarse
 export function contactShadow(W, L) {
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -69,6 +58,40 @@ export function contactShadow(W, L) {
   const sh = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.35, L * 1.12).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -10 }));
   sh.position.y = 0.03; sh.renderOrder = 1;
   return sh;
+}
+
+// Merge a group's direct child meshes that share a material and shadow flags into one mesh each, baking every
+// part's transform into its vertices. Looks identical, but a car costs a handful of draw calls instead of ~100
+// (twice: main view and shadow map). Transparent, ordered or mirrored parts are left as they are.
+function mergeParts(parent, dropped) {
+  const bins = new Map();
+  for (const m of parent.children) {
+    if (!m.isMesh || m.children.length || m.isInstancedMesh || Array.isArray(m.material)) continue;
+    if (m.material.transparent || m.renderOrder !== 0 || m.morphTargetInfluences) continue;
+    m.updateMatrix();
+    if (m.matrix.determinant() <= 0) continue;
+    const key = m.material.uuid + (m.castShadow ? 'c' : '-') + (m.receiveShadow ? 'r' : '-');
+    if (!bins.has(key)) bins.set(key, []);
+    bins.get(key).push(m);
+  }
+  for (const list of bins.values()) {
+    if (list.length < 2) continue;
+    const names = ['position', 'normal', 'uv'].filter(n => list.some(m => m.geometry.attributes[n]));
+    const geos = list.map(m => {
+      let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      for (const n of Object.keys(g.attributes)) if (!names.includes(n)) g.deleteAttribute(n);
+      for (const n of names) if (!g.attributes[n]) g.setAttribute(n, new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * (n === 'uv' ? 2 : 3)), n === 'uv' ? 2 : 3));
+      g.morphAttributes = {}; g.clearGroups();
+      return g.applyMatrix4(m.matrix);
+    });
+    const merged = mergeGeometries(geos, false);
+    geos.forEach(g => g.dispose());
+    if (!merged) continue;
+    const mm = new THREE.Mesh(merged, list[0].material);
+    mm.castShadow = list[0].castShadow; mm.receiveShadow = list[0].receiveShadow;
+    for (const m of list) { parent.remove(m); dropped.add(m.geometry); }
+    parent.add(mm);
+  }
 }
 
 export function buildCarModel(spec, colorHex, { ghost = false, lod = 'high' } = {}) {
@@ -319,6 +342,15 @@ export function buildCarModel(spec, colorHex, { ghost = false, lod = 'high' } = 
 
   // contact shadow
   if (!ghost) { const sh = contactShadow(Wd, L); sh.position.z = (zf + zr) / 2; root.add(sh); }
+
+  // merge static parts (body, and each wheel's spinning and steering parts) to cut draw calls
+  {
+    const dropped = new Set();
+    mergeParts(body, dropped);
+    for (const w of wheels) { mergeParts(w.spin, dropped); mergeParts(w.steer, dropped); }
+    const inUse = new Set(); root.traverse(o => { if (o.geometry) inUse.add(o.geometry); });
+    for (const g of dropped) if (!inUse.has(g)) g.dispose();
+  }
 
   return {
     root, body, wheels, paint, tailMat, revMat, headMat,

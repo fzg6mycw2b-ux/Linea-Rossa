@@ -105,17 +105,6 @@ function armcoTex() {
     g.fillStyle = grd; g.fillRect(0, 0, w, h);
   });
 }
-function crowdTex() {
-  return canvasTex(512, 256, (g, w, h) => {
-    g.fillStyle = '#3a3d44'; g.fillRect(0, 0, w, h);
-    const r = rng(11); const cols = ['#e9e4d8', '#c8352d', '#2c5fa0', '#f0c040', '#222', '#6a8f3a', '#d97b2a', '#f5f5f5'];
-    for (let row = 0; row < 16; row++) for (let i = 0; i < 90; i++) {
-      if (r() < 0.12) continue;
-      g.fillStyle = cols[r() * cols.length | 0]; const x = i * (w / 90) + r() * 2, y = row * (h / 16) + 3;
-      g.fillRect(x, y + 4, 4, 7); g.fillStyle = '#d8b090'; g.fillRect(x + 0.5, y, 3, 3.5);
-    }
-  });
-}
 function bannerTex(text, bg, fg) {
   return canvasTex(1024, 128, (g, w, h) => {
     g.fillStyle = bg; g.fillRect(0, 0, w, h);
@@ -126,29 +115,6 @@ function bannerTex(text, bg, fg) {
 function checkerTex() {
   return canvasTex(256, 64, (g, w, h) => {
     const s = 16; for (let y = 0; y < h / s; y++) for (let x = 0; x < w / s; x++) { g.fillStyle = (x + y) % 2 ? '#111' : '#f4f4f4'; g.fillRect(x * s, y * s, s, s); }
-  }, { repeat: false });
-}
-function waterNormalTex() {
-  return canvasTex(256, 256, (g, w, h) => {
-    const d = g.createImageData(w, h);
-    const hgt = (x, y) => fbm(x / 14, y / 14, 4) + 0.5 * fbm(x / 5 + 9, y / 5, 2);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const dx = hgt((x + 1) % w, y) - hgt((x - 1 + w) % w, y), dy = hgt(x, (y + 1) % h) - hgt(x, (y - 1 + h) % h);
-      const i = (y * w + x) * 4;
-      d.data[i] = 128 + dx * 300; d.data[i + 1] = 128 + dy * 300; d.data[i + 2] = 255; d.data[i + 3] = 255;
-    }
-    g.putImageData(d, 0, 0);
-  }, { srgb: false });
-}
-function cloudTex() {
-  return canvasTex(256, 128, (g, w, h) => {
-    const r = rng(5);
-    for (let i = 0; i < 40; i++) {
-      const x = w * (0.15 + r() * 0.7), y = h * (0.45 + r() * 0.25), rad = 14 + r() * 30;
-      const grd = g.createRadialGradient(x, y, 0, x, y, rad);
-      grd.addColorStop(0, 'rgba(255,255,255,0.55)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = grd; g.beginPath(); g.arc(x, y, rad, 0, 7); g.fill();
-    }
   }, { repeat: false });
 }
 
@@ -756,8 +722,6 @@ export function buildWorld(renderer, scene, T, G, quality) {
     const len = 90;
     const gs = new THREE.Group();
     const standMat = new THREE.MeshStandardMaterial({ color: 0xbfc3c8, roughness: 0.8 });
-    const crowd = crowdTex(); crowd.repeat.set(3, 1);
-    const crowdMat = new THREE.MeshStandardMaterial({ map: crowd, roughness: 0.9 });
     for (let r = 0; r < 8; r++) {
       const step = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.6 + r * 0.55, len), standMat);
       step.position.set(-(r * 0.9), (0.6 + r * 0.55) / 2, 0); step.castShadow = true; step.receiveShadow = true; gs.add(step);

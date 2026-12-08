@@ -107,14 +107,19 @@ export class RaceCar {
 }
 
 // circle-pair collisions between cars
+const _pts = [], _hits = [];
 export function collideCars(cars) {
-  const pts = cars.map(c => {
-    const v = c.veh, L = c.spec.body.length, r = c.spec.body.width * 0.52;
+  // reuse the circle and hit arrays: this runs 120 times a second, so fresh arrays would feed the garbage collector
+  for (let k = 0; k < cars.length; k++) {
+    const c = cars[k], v = c.veh, L = c.spec.body.length, r = c.spec.body.width * 0.52;
     const fx = Math.sin(v.heading), fz = Math.cos(v.heading);
     const o = L * 0.27;
-    return [[v.x + fx * o, v.z + fz * o, r, o], [v.x, v.z, r, 0], [v.x - fx * o, v.z - fz * o, r, -o]];
-  });
-  const hits = [];
+    const p = _pts[k] || (_pts[k] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+    p[0][0] = v.x + fx * o; p[0][1] = v.z + fz * o; p[0][2] = r; p[0][3] = o;
+    p[1][0] = v.x; p[1][1] = v.z; p[1][2] = r; p[1][3] = 0;
+    p[2][0] = v.x - fx * o; p[2][1] = v.z - fz * o; p[2][2] = r; p[2][3] = -o;
+  }
+  const pts = _pts, hits = _hits; hits.length = 0;
   for (let a = 0; a < cars.length; a++) for (let b = a + 1; b < cars.length; b++) {
     const A = cars[a].veh, B = cars[b].veh;
     if (Math.abs(A.x - B.x) > 8 || Math.abs(A.z - B.z) > 8) continue;

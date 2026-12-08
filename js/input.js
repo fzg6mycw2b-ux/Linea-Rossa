@@ -43,12 +43,17 @@ export class Input {
     addEventListener('blur', () => { this.steerRaw = 0; this.dir = 0; this.hold.gas = this.hold.brake = this.hold.hb = 0; });
   }
 
-  read() {
-    // smooth the held arrow into a steering value: quick turn-in, slightly quicker return to centre
-    const now = performance.now(), dt = Math.min(0.05, Math.max(0, (now - (this.t || now)) / 1000)); this.t = now;
-    const tgt = this.dir, rate = (tgt === 0 || tgt * this.steerRaw < 0) ? 10 : 5.5;
+  read(dtOverride) {
+    // Turn the held arrow into a steering value. It bites at once (half lock in ~40 ms) and reaches full in ~0.13 s,
+    // so a quick tap is a nudge and a held arrow is a full-grip corner. It releases just as quickly.
+    const now = performance.now(), dt = dtOverride !== undefined ? dtOverride : Math.min(0.05, Math.max(0, (now - (this.t || now)) / 1000)); this.t = now;
+    const tgt = this.dir;
+    const rate = tgt === 0 ? 10 : tgt * this.steerRaw < 0 ? 16 : Math.abs(this.steerRaw) < 0.5 ? 12 : 6;
     this.steerRaw += clamp(tgt - this.steerRaw, -rate * dt, rate * dt);
-    const edges = new Set(this.pressed); this.pressed.clear();
-    return { throttle: this.hold.gas, brake: this.hold.brake, steer: this.steerRaw, handbrake: !!this.hold.hb, analog: true, edges };
+    // reuse the output object and edge set every frame (no per-frame garbage)
+    const o = this.out || (this.out = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: true, edges: new Set() });
+    o.edges.clear(); for (const e of this.pressed) o.edges.add(e); this.pressed.clear();
+    o.throttle = this.hold.gas; o.brake = this.hold.brake; o.steer = this.steerRaw; o.handbrake = !!this.hold.hb;
+    return o;
   }
 }

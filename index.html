@@ -4,6 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Linea Rossa</title>
+<!-- home-screen app: opens full screen with its own icon when added from Safari's Share menu -->
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Linea Rossa">
+<meta name="theme-color" content="#0b0b0d">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
 <meta name="claude:search" content="Linea Rossa is a 3D browser racing game with drifting physics: race AI opponents, set time-trial laps against your ghost, or score points in drift mode on a sunset coastal circuit and a mountain pine-forest ring. Pick from seven cars inspired by real performance cars, including an Italian twin-turbo QV super-saloon, and drive with on-screen touch controls on your phone. Arcade-sim racer in the spirit of classic sports-car racing games.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -128,6 +137,7 @@
     <h2>Settings</h2>
     <div class="set-grid">
       <h3>Driving assists</h3>
+      <label class="tog"><input type="checkbox" id="s-helper"><span>Steering helper</span><small>Each arrow asks for a share of the tyres' grip, so turning is smooth and the car won't plough or spin. Off in Drift mode. Drift any time: tap Handbrake while holding an arrow.</small></label>
       <label class="tog"><input type="checkbox" id="s-tc"><span>Traction control</span><small>Stops wheelspin. Turn off for burnouts and power slides.</small></label>
       <label class="tog"><input type="checkbox" id="s-esc"><span>Stability control</span><small>Catches spins. Always off in Drift mode.</small></label>
       <label class="rng"><span>Counter-steer help</span><input type="range" id="s-steer" min="0" max="1" step="0.05"><output id="s-steer-o"></output></label>
@@ -136,6 +146,8 @@
       <div class="row-opt"><label>Camera shake</label><div class="seg small" id="shake-seg"><button data-s="0">Off</button><button data-s="0.5">Low</button><button data-s="1">Full</button></div></div>
       <div class="row-opt"><label>Graphics</label><div class="seg small" id="q-seg"><button data-q="max">Max</button><button data-q="high">Sharp</button><button data-q="low">Fast</button></div></div>
       <p class="credit" id="q-info"></p>
+      <div class="row-opt"><label>Speed test</label><button id="s-perf" class="perf-btn">Run</button></div>
+      <pre id="perf-out" class="perf-out"></pre>
       <label class="rng"><span>Volume</span><input type="range" id="s-vol" min="0" max="1" step="0.05"><output id="s-vol-o"></output></label>
     </div>
     <div class="modal-actions"><button class="go" id="s-done">Done</button></div>
@@ -150,7 +162,7 @@
       <tr><td>Steer</td><td>Drag the left pad sideways: further is more lock</td></tr>
       <tr><td>Accelerate</td><td>Hold <b>Gas</b></td></tr>
       <tr><td>Brake / reverse</td><td>Hold <b>Brake</b> (when stopped it reverses)</td></tr>
-      <tr><td>Drift</td><td>Tap <b>Handbrake</b> while turning in</td></tr>
+      <tr><td>Drift</td><td>Hold an arrow, tap <b>Handbrake</b></td></tr>
       <tr><td>Change camera</td><td>Camera button, top right</td></tr>
       <tr><td>Back on track</td><td>Reset button, top right</td></tr>
       <tr><td>Pause</td><td>Pause button, top right</td></tr>
@@ -158,7 +170,7 @@
     <h3>Driving tips</h3>
     <ul class="tips">
       <li>Brake in a straight line, ease off as you turn in, and squeeze the throttle on the way out. Rear-drive cars will step out if you floor it mid-corner.</li>
-      <li>To drift, turn in, tap the handbrake or stab the throttle (traction control off), then balance the slide with throttle and counter-steer. The Sprint 86 and Stampede GT are the easiest drifters.</li>
+      <li>To drift, hold an arrow and tap <b>Handbrake</b>. Keep holding the arrow to hold the slide and tighten the line; let go (or press the other arrow) to straighten up. A drift keeps your speed and turns tighter than grip, so use it for hairpins.</li>
       <li>Kerbs are fine to clip; grass and gravel slow you down hard.</li>
       <li>Time trial saves a ghost of your best lap to chase.</li>
     </ul>

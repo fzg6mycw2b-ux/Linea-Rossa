@@ -12,6 +12,10 @@ then open http://localhost:8000 (on a phone: use your computer's LAN IP).
 ## Host on GitHub Pages
 Push this folder to a repo, then Settings > Pages > deploy from the main branch (root).
 
+## Add to the iPhone home screen
+Open the Pages address in Safari, tap Share > Add to Home Screen. It opens full screen with the Linea Rossa icon
+(manifest.json + the apple-* tags in index.html; icons in icons/).
+
 ## Layout
 - index.html - page + UI
 - css/ - styles

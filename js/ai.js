@@ -56,7 +56,10 @@ export class AIDriver {
   constructor(car, T, line, skill = 1) {
     this.car = car; this.T = T; this.line = line; this.skill = skill;
     const s = car.veh.spec;
-    this.profile = speedProfile(T, line, s.mu * LAT_GRIP * (s.drive === "AWD" ? 0.88 : 0.92) * (0.9 + 0.1 * skill), s.downforce, s.mass, 0.82);
+    const latMu = s.mu * LAT_GRIP * (s.drive === "AWD" ? 0.88 : 0.92) * 0.85 * (0.9 + 0.1 * skill);
+    // braking is limited by the brakes and longitudinal grip, not by the (higher) cornering grip
+    const decG = Math.min(s.mu * 0.82, s.brake / s.mass / 9.81 * 0.88);
+    this.profile = speedProfile(T, line, latMu, s.downforce, s.mass, decG / latMu);
     this.laneBias = (Math.random() - 0.5) * 1.2;
     this.stuck = 0; this.overtake = 0; this.overSide = 1;
     this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: true };

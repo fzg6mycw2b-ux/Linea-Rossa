@@ -7,8 +7,13 @@ varying float vA; varying vec3 vC; varying float vR;
 uniform float scale;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position,1.0);
+  float d = -mv.z;
+  gl_PointSize = min(size * scale / d, 900.0);
+  // draw the puff a little nearer the camera along its own view ray (same place and size on screen): a flat
+  // sprite sitting on the road is otherwise sliced by it in a hard horizontal line; pulled forward, the road
+  // cuts it lower down, where the soft puff has already faded out
+  mv.xyz *= (d - min(size * 0.45, d * 0.5)) / d;
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = min(size * scale / -mv.z, 900.0);
   vA = alpha; vC = tint; vR = rot;
 }`;
 const SMOKE_FS = `

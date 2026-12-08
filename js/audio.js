@@ -70,7 +70,7 @@ function genEngine(ctx, snd, baseRpm, load, high) {
 }
 
 export class AudioSys {
-  constructor() { this.ctx = null; this.volume = 0.8; this.muted = false; this.cache = {}; this.voices = new Set(); }
+  constructor() { this.ctx = null; this.volume = 0.8; this.cache = {}; this.voices = new Set(); }
 
   init() {
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); return true; }
@@ -78,7 +78,7 @@ export class AudioSys {
     if (!AC) return false;
     try { this.ctx = new AC(); } catch (e) { return false; }
     const c = this.ctx;
-    this.master = c.createGain(); this.master.gain.value = this.muted ? 0 : this.gainFor(this.volume);
+    this.master = c.createGain(); this.master.gain.value = this.gainFor(this.volume);
     this.comp = c.createDynamicsCompressor();
     this.comp.threshold.value = -16; this.comp.ratio.value = 4; this.comp.attack.value = 0.004; this.comp.release.value = 0.2;
     // glue compressor, then a brick-wall-ish limiter as a safety net so stacked crashes never clip
@@ -97,8 +97,7 @@ export class AudioSys {
   }
   // sliders feel even when squared: a linear amplitude slider does nearly nothing over most of its travel
   gainFor(v) { return v <= 0 ? 0 : v * v * 1.2; }
-  setVolume(v) { this.volume = v; if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.gainFor(v), this.ctx.currentTime, 0.05); }
-  setMuted(m) { this.muted = m; this.setVolume(this.volume); }
+  setVolume(v) { this.volume = v; if (this.master) this.master.gain.setTargetAtTime(this.gainFor(v), this.ctx.currentTime, 0.05); }
   suspend() { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); }
   resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {}); }
 

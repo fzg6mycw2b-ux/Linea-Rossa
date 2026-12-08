@@ -2,7 +2,6 @@ import * as THREE from '../lib/build/three.module.min.js';
 import { EffectComposer } from '../lib/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../lib/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../lib/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from '../lib/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from '../lib/jsm/postprocessing/ShaderPass.js';
 import { TRACKS, buildTrack, buildTerrain, terrainHeight } from './trackCore.js';
 import { CARS, carById, peakPower } from './cars.js';
@@ -28,7 +27,7 @@ const store = {
 };
 const S = Object.assign({
   car: 'giuliana', colors: {}, track: 'riviera', mode: 'race', opp: 5, laps: 3, diff: 1,
-  tc: true, esc: true, steer: 0.6, cam: 0, quality: 'max', gfx: 3, shakeAmt: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1, volume: 0.8, units: 'kmh',
+  tc: true, esc: true, steer: 0.6, helper: true, cam: 0, quality: 'max', gfx: 3, shakeAmt: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1, volume: 0.8, units: 'kmh',
 }, store.get('settings', {}));
 // v2: phones used to default to the low-res path, which looks soft on 3x screens. Move saved settings to the sharp default once.
 if (S.gfx !== 3) { S.gfx = 3; S.quality = 'max'; store.set('settings', S); }
@@ -38,7 +37,9 @@ const speedVal = ms => S.units === 'mph' ? ms * 2.23694 : ms * 3.6;
 
 // ---------------- renderer ----------------
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
+// No powerPreference: on iPhone 'high-performance' has been reported to run WebGL far slower than the default
+// (WebKit bug 276959), and a phone has one GPU anyway.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: false });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -46,31 +47,49 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.15, 24000);
 scene.add(camera);
 
-const FinishShader = {
-  uniforms: { tDiffuse: { value: null }, speed: { value: 0 }, time: { value: 0 }, res: { value: new THREE.Vector2(1, 1) }, hit: { value: 0 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
+// Final pass: tone mapping + sRGB (what OutputPass did) folded into the lens finish, so the frame is written
+// once instead of twice. Each tap is tone-mapped before it is blended, exactly as when the two passes were separate.
+const FinishMaterial = new THREE.RawShaderMaterial({
+  name: 'Finish',
+  uniforms: { tDiffuse: { value: null }, speed: { value: 0 }, time: { value: 0 }, res: { value: new THREE.Vector2(1, 1) }, hit: { value: 0 }, toneMappingExposure: { value: 1 } },
+  defines: { ACES_FILMIC_TONE_MAPPING: '', SRGB_TRANSFER: '' },
+  vertexShader: `precision highp float; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; attribute vec3 position; attribute vec2 uv; varying vec2 vUv;
+    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
+    precision highp float;
     uniform sampler2D tDiffuse; uniform float speed; uniform float time; uniform vec2 res; uniform float hit; varying vec2 vUv;
+    #include <tonemapping_pars_fragment>
+    #include <colorspace_pars_fragment>
+    vec3 tap(vec2 uv){
+      vec3 c = texture2D(tDiffuse, uv).rgb;
+      #ifdef ACES_FILMIC_TONE_MAPPING
+        c = ACESFilmicToneMapping(c);
+      #endif
+      #ifdef SRGB_TRANSFER
+        c = sRGBTransferOETF(vec4(c, 1.0)).rgb;
+      #endif
+      return c;
+    }
     void main(){
       vec2 uv = vUv; vec2 c = uv - 0.5; float r = length(c * vec2(res.x/res.y, 1.0)) * 0.85;
-      vec3 col = texture2D(tDiffuse, uv).rgb;
+      vec3 col = tap(uv);
       float amt = speed * smoothstep(0.25, 0.85, r) * 0.05;
-      if (amt > 0.0004) { vec3 acc = col; for (int i = 1; i < 7; i++) acc += texture2D(tDiffuse, uv - c * amt * float(i) / 6.0).rgb; col = acc / 7.0; }
+      if (amt > 0.0004) { vec3 acc = col; for (int i = 1; i < 7; i++) acc += tap(uv - c * amt * float(i) / 6.0); col = acc / 7.0; }
       float ca = (0.0004 + speed * 0.0012 + hit * 0.008) * smoothstep(0.35, 0.9, r);
-      col.r = texture2D(tDiffuse, uv + c * ca).r * 0.5 + col.r * 0.5; col.b = texture2D(tDiffuse, uv - c * ca).b * 0.5 + col.b * 0.5;
+      col.r = tap(uv + c * ca).r * 0.5 + col.r * 0.5; col.b = tap(uv - c * ca).b * 0.5 + col.b * 0.5;
       col *= 1.0 - smoothstep(0.42, 1.0, r) * 0.42;
       float n = fract(sin(dot(uv * res + time * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
       col += (n - 0.5) * 0.008;
       gl_FragColor = vec4(col, 1.0);
     }`,
-};
+});
 let composer, bloom, finish, resScale = 1;
 // Max = the phone's native pixels (up to 3x), Sharp = up to 2x, Fast = 1.25x. Adaptive resolution trims it if frames get slow.
 const PR_CAP = { max: 3, high: 2, low: 1.25 };
 function pixelRatio() { return Math.min(devicePixelRatio || 1, PR_CAP[S.quality] || 2) * resScale; }
-function buildComposer() {
-  const hi = S.quality !== 'low';
-  const pr = pixelRatio();
+function buildComposer(test = {}) {
+  const hi = S.quality !== 'low' && !test.noMsaa;
+  const pr = pixelRatio() * (test.scale || 1);
   renderer.setPixelRatio(pr);
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false);
@@ -81,8 +100,7 @@ function buildComposer() {
   composer.addPass(new RenderPass(scene, camera));
   bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.38, 0.5, 0.92);
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
-  finish = new ShaderPass(FinishShader);
+  finish = new ShaderPass(FinishMaterial);
   finish.uniforms.res.value.set(w, h);
   composer.addPass(finish);
   camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -91,10 +109,10 @@ buildComposer();
 // adaptive resolution: drop render scale when frames get slow, creep back up when there is headroom
 const perf = { acc: 0, n: 0, t: 0 };
 function adaptResolution(ms) {
-  if (warping || document.hidden) return;
+  if (warping || document.hidden || perf.testing) return;
   perf.acc += ms; perf.n++; perf.t += ms;
   if (perf.t < 2000) return;
-  const avg = perf.acc / perf.n; perf.acc = perf.n = perf.t = 0;
+  const avg = perf.acc / perf.n; perf.acc = perf.n = perf.t = 0; perf.last = avg;
   const prev = resScale;
   if (avg > 21) resScale = Math.max(S.quality === 'max' ? 0.67 : 0.8, resScale - 0.07);
   else if (avg < 13.5) resScale = Math.min(1, resScale + 0.05);
@@ -259,7 +277,7 @@ function finishPlayerSession() {
 // ---------------- simulation ----------------
 const DT = 1 / 120;
 let acc = 0;
-const pIn = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: false };
+const pIn = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: false, helper: false, drift: true };
 
 function holdOnGrid(c, inp, dt) {
   const v = c.veh, s = c.spec;
@@ -854,13 +872,47 @@ $('tc-pause').onclick = () => setPaused(true);
 document.addEventListener('visibilitychange', () => { if (document.hidden && (phase === 'race' || phase === 'countdown') && !paused) setPaused(true); }); // switching apps pauses the race
 
 // settings modal
+// On-device speed test: times the current view under a few switches (GPU work is forced to finish each frame),
+// so we can see what is actually slow on this phone. Everything is put back afterwards.
+async function speedTest() {
+  const out = $('perf-out'), btn = $('s-perf');
+  btn.disabled = true; perf.testing = true; out.textContent = 'Testing… keep the phone still (about 20 s)';
+  await new Promise(r => setTimeout(r, 60));
+  const gl = renderer.getContext(), px = new Uint8Array(4);
+  const sun = []; scene.traverse(o => { if (o.isDirectionalLight && o.castShadow) sun.push(o); });
+  const time = (fn, n = 24) => { fn(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const ts = [];
+    for (let i = 0; i < n; i++) { const t0 = performance.now(); fn(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b); return ts[n >> 1]; };
+  const full = () => composer.render(1 / 60);
+  const rows = [];
+  const add = (name, ms) => { rows.push(`${name.padEnd(22)} ${ms.toFixed(1).padStart(6)} ms  ${(1000 / ms).toFixed(0).padStart(4)} fps`); out.textContent = rows.join('\n') + '\n…'; };
+  const pause = () => new Promise(r => setTimeout(r, 30));
+  try {
+    add('Everything (now)', time(full)); await pause();
+    bloom.enabled = false; add('Without bloom', time(full)); bloom.enabled = true; await pause();
+    finish.enabled = false; add('Without lens finish', time(full)); finish.enabled = true; await pause();
+    renderer.shadowMap.autoUpdate = false; add('Without shadow pass', time(full)); renderer.shadowMap.autoUpdate = true; await pause();
+    add('Scene only (no post)', time(() => { renderer.setRenderTarget(null); renderer.render(scene, camera); })); await pause();
+    buildComposer({ noMsaa: true }); add('Without MSAA', time(full)); await pause();
+    buildComposer({ scale: 0.5 }); add('Half resolution', time(full)); await pause();
+    const cpu = []; for (let i = 0; i < 20; i++) { const t0 = performance.now(); scene.updateMatrixWorld(); cpu.push(performance.now() - t0); }
+    cpu.sort((a, b) => a - b); rows.push(`Scene update (CPU)     ${cpu[10].toFixed(2).padStart(6)} ms`);
+  } finally {
+    buildComposer(); bloom.enabled = true; finish.enabled = true; renderer.shadowMap.autoUpdate = true;
+    if (cur) cur.fx.setView(renderer, camera, scene);
+    btn.disabled = false; perf.testing = false; perf.acc = perf.n = perf.t = 0;
+  }
+  rows.unshift(`${navigator.userAgent.match(/OS [\d_]+|Android [\d.]+|Mac OS X [\d_]+/)?.[0] || ''} · ${pixelRatio().toFixed(2)}x · ${innerWidth}×${innerHeight} · ${S.quality}`);
+  out.textContent = rows.join('\n') + '\n\nScreenshot this and send it to Claude.';
+}
+
 function openSettings() {
-  $('s-tc').checked = S.tc; $('s-esc').checked = S.esc;
+  $('s-tc').checked = S.tc; $('s-esc').checked = S.esc; $('s-helper').checked = S.helper;
   $('s-steer').value = S.steer; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%';
   $('s-vol').value = S.volume; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%';
   for (const b of $('cam-seg').children) b.classList.toggle('on', +b.dataset.cam === S.cam);
   for (const b of $('q-seg').children) b.classList.toggle('on', b.dataset.q === S.quality);
-  $('q-info').textContent = `Rendering at ${pixelRatio().toFixed(1)}x (your screen is ${(devicePixelRatio || 1).toFixed(0)}x). Max uses every pixel; it eases off by itself if the frame rate drops.`;
+  $('q-info').textContent = `Rendering at ${pixelRatio().toFixed(1)}x (your screen is ${(devicePixelRatio || 1).toFixed(0)}x). Max uses every pixel; it eases off by itself if the frame rate drops.${perf.last ? ` Running at about ${Math.round(1000 / perf.last)} fps.` : ''}`;
   for (const b of $('shake-seg').children) b.classList.toggle('on', +b.dataset.s === (S.shakeAmt ?? 1));
   showScreen('settings');
 }
@@ -871,6 +923,8 @@ function applyAssists() {
 }
 $('s-tc').onchange = e => { S.tc = e.target.checked; save(); applyAssists(); };
 $('s-esc').onchange = e => { S.esc = e.target.checked; save(); applyAssists(); };
+$('s-perf').onclick = () => speedTest();
+$('s-helper').onchange = e => { S.helper = e.target.checked; save(); };
 $('s-steer').oninput = e => { S.steer = +e.target.value; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%'; save(); applyAssists(); };
 $('s-vol').oninput = e => { S.volume = +e.target.value; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%'; save(); audio.setVolume(S.volume); };
 $('shake-seg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.shakeAmt = +b.dataset.s; save(); openSettings(); };
@@ -902,7 +956,7 @@ function update(dt, inp) {
     return;
   }
   if (!paused && player) {
-    pIn.throttle = inp.throttle; pIn.brake = inp.brake; pIn.steer = inp.steer; pIn.handbrake = inp.handbrake; pIn.analog = inp.analog;
+    pIn.throttle = inp.throttle; pIn.brake = inp.brake; pIn.steer = inp.steer; pIn.handbrake = inp.handbrake; pIn.analog = inp.analog; pIn.helper = !!S.helper && S.mode !== 'drift';
     if (ed.has('camera')) { S.cam = (S.cam + 1) % 4; save(); camState.init = false; }
     if (ed.has('reset') && phase === 'race' && !player.finished) { player.resetToTrack(); cur.fx.skidBreak('You0'); camState.init = false; if (drift) loseDrift('Reset'); }
     // countdown
@@ -943,6 +997,7 @@ function update(dt, inp) {
   const spd = player ? player.veh.speed : 0;
   finish.uniforms.speed.value = S.cam <= 1 ? clamp((spd - 25) / 60, 0, 1) : clamp((spd - 30) / 70, 0, 0.6);
   finish.uniforms.time.value = (performance.now() / 1000) % 97; // wrapped: huge values lose precision on mobile GPUs
+  finish.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
   finish.uniforms.hit.value = camState.shake * (0.4 + 0.6 * (S.shakeAmt ?? 1));
   if (!warping) composer.render(dt);
 }
@@ -980,7 +1035,7 @@ function menuFrame(dt) {
     menuRpm += (tgt - menuRpm) * Math.min(1, dt * (tgt > menuRpm ? 6 : 2.5));
     menuVoice.update({ rpm: menuRpm || s.idle, throttle: menuRev > 0.6 ? 1 : 0, boost: menuRev > 0.6 ? 0.6 : 0, speed: 0, slip: 0, surface: 0, dt, master: 0.7 });
   }
-  finish.uniforms.speed.value = 0; finish.uniforms.hit.value = 0;
+  finish.uniforms.speed.value = 0; finish.uniforms.hit.value = 0; finish.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
   finish.uniforms.time.value = (performance.now() / 1000) % 97; // wrapped: huge values lose precision on mobile GPUs
 }
 
@@ -1002,7 +1057,8 @@ function menuFrame(dt) {
     setLoading(false);
     showScreen('menu');
     requestAnimationFrame(frame);
-    window.__game = { scene, renderer, composer, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
+    window.__game = { get cur() { return cur; }, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
+        testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, composer, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
       breakdown() { // triangles per top-level scene object, biggest first (test hook)
         const tri = o => { let n = 0; o.traverse(m => { if (m.isMesh && m.visible) { const g = m.geometry, c = g.index ? g.index.count : g.attributes.position.count; n += (c / 3) * (m.isInstancedMesh ? m.count : 1); } }); return n; };
         const rows = []; scene.children.forEach((c, i) => c.children.length > 3 ? c.children.forEach(k => rows.push([(c.name || 'grp' + i) + '/' + (k.name || k.type), Math.round(tri(k))])) : rows.push([c.name || c.type + i, Math.round(tri(c))]));

@@ -11,7 +11,16 @@ function pac(alpha, B, C) {
   return Math.sin(C * Math.atan(B * alpha));
 }
 
-export const LAT_GRIP = 1.12;
+export const LAT_GRIP = 1.5;
+const HELPER_K = 1.4, HELPER_RATE = 3.2;
+// arcade cornering on top of the tyres (player helper): full-arrow turn rate (rad/s) and how much of the extra
+// lateral acceleration is paid back as speed loss
+// ARC_DELAY s of holding one arrow before the extra turn starts building, ARC_RAMP s from there to full
+export const ARC_SCRUB = 0.1, ARC_RAMP = 0.25, ARC_DELAY = 0.15;
+// share of the grip lost off the tarmac that a held arrow's turn loses with it (grass 0.62 -> 87% of the road turn)
+export const OFFROAD_TURN_LOSS = 0.35;
+// full-arrow turn rate (rad/s) by speed (m/s): 1.5 at town speed, 0.75 from ~115 km/h up
+export const arcTurn = v => 0.75 + 0.75 * clamp((32 - v) / 22, 0, 1);
 
 export class Vehicle {
   constructor(spec) {
@@ -48,7 +57,6 @@ export class Vehicle {
     for (const w of this.wheels) { w.slip = 0; w.spinVel = 0; w.rot = 0; w.slipLat = 0; }
   }
 
-  fwd() { return [Math.sin(this.heading), Math.cos(this.heading)]; }
 
   gearRatio(g = this.gear) {
     if (g === -1) return -3.4;
@@ -73,6 +81,8 @@ export class Vehicle {
     let vLong = this.vx * sin + this.vz * cos;
     let vLat = this.vx * -cos + this.vz * sin;
     const speed = Math.hypot(vLong, vLat);
+    const x0 = this.x, z0 = this.z, h0 = this.heading, slip0 = this.slipAngle;
+    this.vx0 = this.vx; this.vz0 = this.vz;
 
     // ---- input shaping ----
     let thr = clamp(input.throttle, 0, 1), brk = clamp(input.brake, 0, 1);
@@ -96,8 +106,53 @@ export class Vehicle {
     const frontFlow = vLong > 2 ? Math.atan2(vLat + this.yawRate * this.a, vLong) : 0;
     const assist = this.assists.steer * clamp((speed - 3) / 6, 0, 1);
     this.frontFlow = frontFlow; this.assistK = assist; this.steerLim = lim;
-    this.steer = clamp(frontFlow * assist + this.steerInput * lim, -s.maxSteer, s.maxSteer);
-    const delta = this.steer;
+    let delta = clamp(frontFlow * assist + this.steerInput * lim, -s.maxSteer, s.maxSteer);
+    // Steering helper (player only): the arrow asks for a share of the tyres' cornering grip instead of a raw
+    // wheel angle. A yaw-rate loop turns that into front-wheel angle and the angle is held inside the tyre's
+    // peak slip, so a held arrow bites as hard as the grip allows and never ploughs on (or spins on dirt).
+    const helperOn = input.helper && !input.handbrake && this.gear > 0 && !(this.dr && this.dr.on);
+    if (helperOn) {
+      const vE = Math.max(vLong, 3);
+      const gF = (W[0].grip + W[1].grip) * 0.5;                            // surface under the front tyres (last tick)
+      const aMax = s.mu * gF * LAT_GRIP * G * (1 + s.downforce * speed * speed * 1.6 / (this.m * G)) * 0.97;     // lateral acceleration we may ask for (m/s²)
+      const u = this.steerInput;
+      // The arrow asks for a turn: a held arrow (u = 1) asks for a turn rate of arcTurn(v) rad/s, which is much
+      // more than the tyres give at speed. The tyres are steered to give what they can (aT); the arcade-cornering
+      // step after integration makes up whatever the path is short of, braking or not. Quick taps (small
+      // corrections) get the plain tyre turn; the full arcade turn builds up while one arrow is held.
+      // switching arrows starts the build-up again from nothing
+      if (u * (this.arcSgn || 0) < -0.1) { this.arcHold = -ARC_DELAY / ARC_RAMP; this.arcSgn = 0; }
+      const hold = Math.abs(u) > 0.6;
+      if (hold) this.arcSgn = Math.sign(u);
+      this.arcHold = clamp((this.arcHold ?? -ARC_DELAY / ARC_RAMP) + (hold ? dt / ARC_RAMP : -dt * 5), -ARC_DELAY / ARC_RAMP, 1);
+      // off the tarmac the arrow still asks for most of its road turn (grass is a debuff, not a crash): the tyres
+      // give what the low grip allows and the arcade step makes up the rest
+      const gT = 1 - (1 - gF) * OFFROAD_TURN_LOSS;
+      const aBase = aMax * gT / Math.max(gF, 0.3);
+      const aFull = Math.max(aBase, arcTurn(speed) * speed * gT);
+      const aD = u * (aBase + (aFull - aBase) * Math.max(0, this.arcHold));
+      const aT = clamp(aD, -aMax, aMax);
+      this.arcD = aD; this.arcOver = aD - clamp(aD, -aBase, aBase);       // scrub only for turning past road grip
+      const rT = aT / vE;                                                  // wanted yaw rate (rad/s)
+      // front-axle force needed for that lateral acceleration, and the tyre slip angle that makes it (inverse of the tyre curve)
+      const fyF = this.m * (this.b / this.L) * aT;
+      const fMaxF = s.mu * gF * LAT_GRIP * (W[0].Fz + W[1].Fz) * 0.97;
+      const xN = clamp(fyF / Math.max(1, fMaxF), -0.93, 0.93);
+      const aNeed = Math.tan(Math.asin(xN) / 1.32) / 11.5;
+      const dFf = frontFlow + aNeed;                                       // wheels point 'aNeed' past where the axle is travelling
+      const dFb = HELPER_K * (rT - this.yawRate) * this.L / vE;            // trim: close the loop on yaw rate
+      const slipLim = 0.185;                                               // just inside the tyres' peak slip angle
+      let dH = clamp(dFf + dFb, frontFlow - slipLim, frontFlow + slipLim);
+      dH = clamp(dH, -s.maxSteer, s.maxSteer);
+      // blend in from low speed, where the plain wheel-angle law is better behaved
+      const w = clamp((vLong - 2.5) / 4, 0, 1);
+      delta = delta + (dH - delta) * w;
+      // the wheels turn at a real steering rate
+      const mx = HELPER_RATE * dt;
+      delta = clamp(delta, this.steer - mx, this.steer + mx);
+      this.helperActive = w;
+    } else { this.helperActive = 0; this.arcD = 0; this.arcOver = 0; this.arcHold = -ARC_DELAY / ARC_RAMP; }
+    this.steer = delta;
 
     // ---- aero ----
     const v2 = speed * speed;
@@ -112,7 +167,7 @@ export class Vehicle {
     const fzR = (mg * this.a / this.L) + lt + downF * (1 - s.cgFront);
     const latT = this.m * this.ay * h / (2 * this.tw);
     // right-turn (ay>0 means accelerating to the right) loads the left wheels
-    const fl = 0.55, rl = 0.45; // lateral transfer split front/rear
+    const fl = 0.62, rl = 0.38; // lateral transfer split front/rear (front-biased so the higher grip stays stable)
     W[0].Fz = Math.max(50, fzF / 2 + latT * fl);
     W[1].Fz = Math.max(50, fzF / 2 - latT * fl);
     W[2].Fz = Math.max(50, fzR / 2 + latT * rl);
@@ -158,6 +213,7 @@ export class Vehicle {
 
     // ---- stability control: detect oversteer (yaw and body slip in opposite senses) ----
     const beta = speed > 4 ? Math.atan2(vLat, Math.abs(vLong)) : 0;
+    const rawDrive = driveForce;
     let escK = 0;
     if (this.assists.esc && this.yawRate * beta < 0) escK = clamp((Math.abs(beta) - 0.05) / 0.12, 0, 1);
     this.escActive = escK;
@@ -221,7 +277,7 @@ export class Vehicle {
         }
         // traction control: keep drive request inside the friction circle
         if (this.assists.tc && isDrive && fxReq > 0) {
-          const avail = FxM * Math.sqrt(Math.max(0, 0.985 - (fy / Fmax) ** 2 * 0.8));
+          const avail = FxM * Math.sqrt(Math.max(0, 0.985 - (fy / Fmax) ** 2 * (input.helper ? 1 : 0.8)));
           if (fxReq > avail) { tcCut = Math.max(tcCut, 1 - avail / fxReq); fxReq = avail; }
         }
         fx = fxReq;
@@ -269,9 +325,9 @@ export class Vehicle {
     }
 
     // resistances
-    const roll = 0.012 * mg + (W[0].grip < 0.9 ? 0.18 * mg : 0);
+    const roll = 0.012 * mg + (W[0].grip < 0.9 ? 0.07 * mg : 0);
     let surfDrag = 0;
-    for (const w of W) if (w.grip < 0.8) surfDrag += 0.09 * w.Fz * (1 - w.grip);
+    for (const w of W) if (w.grip < 0.8) surfDrag += 0.07 * w.Fz * (1 - w.grip);
     const vn = speed > 0.01 ? 1 / speed : 0;
     Fu -= (drag + (roll * 0.5 + surfDrag) * clamp(speed, 0, 1)) * vLong * vn;
     Fw -= (drag * 0.3) * vLat * vn;
@@ -298,9 +354,42 @@ export class Vehicle {
     this.ax += (au - this.ax) * Math.min(1, dt * 8);
     this.ay += (aw - this.ay) * Math.min(1, dt * 8);
 
+    // ---- arcade cornering (player, steering helper on) ----
+    // The tyres alone cap a full arrow at ~1.5 g (a 150 m circle at 165 km/h), give less while braking, and take a
+    // moment to build up. Here the car's path (and nose with it) is turned by whatever it is short of what the
+    // arrow asks for, so a held arrow always turns at the rate it asks, at any speed and under braking.
+    this.arcA = 0;
+    if (helperOn && vLong > 3 && speed > 3) {
+      // lateral acceleration the path actually got this tick (+ = to the right)
+      let dphi = Math.atan2(this.vx, this.vz) - Math.atan2(this.vx0, this.vz0);
+      dphi = Math.atan2(Math.sin(dphi), Math.cos(dphi));
+      const aPath = -dphi / dt * speed;
+      const aD = this.arcD * clamp((vLong - 3) / 4, 0, 1);
+      const extra = aD > 0 ? Math.max(0, aD - Math.max(0, aPath)) : Math.min(0, aD - Math.min(0, aPath));
+      if (extra !== 0) {
+        const dA = (extra / speed) * dt, c = Math.cos(dA), sn = Math.sin(dA);
+        const vx = this.vx, vz = this.vz;
+        this.vx = vx * c - vz * sn; this.vz = vz * c + vx * sn;
+        this.heading -= dA;
+        this.arcA = extra;
+      }
+      // turning harder than the tyres could scrubs speed (the part beyond their grip only)
+      const over = Math.abs(this.arcOver) * clamp((vLong - 3) / 4, 0, 1);
+      if (over > 0) {
+        const k = Math.max(0, 1 - (ARC_SCRUB * over * dt) / speed);
+        this.vx *= k; this.vz *= k;
+        const sl = clamp((over - 4) / 40, 0, 0.36);                        // tyres squeal (and mark) when it bites hard
+        for (let i = 0; i < 4; i++) W[i].slip = Math.max(W[i].slip, i < 2 ? sl * 0.8 : sl);
+      }
+    }
+
+    // ---- arcade drift (player): handbrake + arrow starts it, the arrow holds the angle and the line ----
+    if (input.drift) this.driftStep(dt, input, speed, vLong, rawDrive, brakeTotal, drag, x0, z0, h0, slip0);
+    else if (this.dr) this.dr.on = false;
+
     // ---- body motion (visual) ----
     const kr = 60, cr = 9;
-    this.rollV += (-this.ay * 0.0065 - this.roll) * kr * dt - this.rollV * cr * dt;
+    this.rollV += (-(this.ay + (this.arcA || 0) * 0.5) * 0.0065 - this.roll) * kr * dt - this.rollV * cr * dt;
     this.roll += this.rollV * dt;
     this.pitchV += (this.ax * 0.0055 - this.pitch) * kr * dt - this.pitchV * cr * dt;
     this.pitch += this.pitchV * dt;
@@ -327,5 +416,51 @@ export class Vehicle {
       }
     }
     return this;
+  }
+
+  // Arcade drift. The tyre model alone makes a slide scrub off speed and spin or snap back; here, while drifting,
+  // the car's angle to its path and the path's curvature are steered directly: the arrow into the turn holds a
+  // bigger angle and a tighter line, letting go (or steering the other way) straightens it out. Speed comes from
+  // the engine minus a modest scrub, so a drift costs a little speed and turns tighter than grip alone.
+  driftStep(dt, input, speed, vLongPre, rawDrive, brakeTotal, drag, x0, z0, h0, slip0) {
+    const s = this.spec, W = this.wheels;
+    const D = this.dr || (this.dr = { on: false, sgn: 1, beta: 0, calm: 0, exit: false });
+    const u = this.steerInput;
+    if (!D.on) {
+      if (input.handbrake && speed > 11 && vLongPre > 8 && Math.abs(u) > 0.25 && this.gear > 0) {
+        D.on = true; D.sgn = Math.sign(u); D.calm = 0; D.exit = false;
+        D.beta = Math.max(0, -D.sgn * slip0);
+        this.events.push({ type: 'drift' });
+      } else { this.drifting = 0; return; }
+    }
+    const sg = D.sgn, along = u * sg;                         // > 0: arrow held into the drift
+    if (along < -0.35 || speed < 7 || this.gear <= 0) D.exit = true;
+    if (Math.abs(u) < 0.12 && !input.handbrake) { D.calm += dt; if (D.calm > 0.3) D.exit = true; } else D.calm = 0;
+    if (D.exit && along > 0.4 && D.beta > 0.12 && speed > 9) D.exit = false;   // caught it again
+    const bT = D.exit ? 0 : 0.3 + 0.22 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0);
+    D.beta += clamp(bT - D.beta, -1.8 * dt, 1.5 * dt);
+    const gAvg = (W[0].grip + W[1].grip + W[2].grip + W[3].grip) / 4;
+    const aGrip = s.mu * gAvg * LAT_GRIP * G * (1 + s.downforce * speed * speed * 1.6 / (this.m * G));
+    const aD = D.exit ? aGrip * 0.7 * clamp(D.beta / 0.3, 0, 1) : aGrip * (0.8 + 0.45 * clamp(along, 0, 1));
+    const thrust = Math.max(0, rawDrive) / this.m * 0.7;
+    const scrub = 1.5 + 4 * D.beta + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0);
+    let v = speed + (thrust - scrub - brakeTotal / this.m - drag / this.m - (this.slopeF || 0) * G) * dt;
+    v = Math.max(0, v);
+    const phi = Math.atan2(this.vx0, this.vz0) - sg * (aD / Math.max(v, 5)) * dt;
+    const head = phi - sg * D.beta;
+    this.vx = Math.sin(phi) * v; this.vz = Math.cos(phi) * v;
+    let dh = head - h0; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+    this.heading = h0 + dh;
+    this.yawRate = -dh / dt;
+    this.x = x0 + this.vx * dt; this.z = z0 + this.vz * dt;
+    this.ay += (sg * aD - this.ay) * Math.min(1, dt * 8);
+    this.ax += ((v - speed) / dt - this.ax) * Math.min(1, dt * 8);
+    this.steer = clamp(-sg * D.beta * 0.85, -s.maxSteer, s.maxSteer);   // front wheels point down the road: countersteer
+    const sl = clamp(D.beta * 2.4, 0, 1) * clamp(v / 8, 0, 1);
+    W[2].slip = Math.max(W[2].slip, sl); W[3].slip = Math.max(W[3].slip, sl);
+    W[0].slip = Math.max(W[0].slip, sl * 0.35); W[1].slip = Math.max(W[1].slip, sl * 0.35);
+    this.spin = 0;
+    if (D.exit && D.beta < 0.03) { D.on = false; this.yawRate = -sg * aD / Math.max(v, 5) * 0.5; }
+    this.drifting = D.on ? D.beta : 0;
   }
 }
