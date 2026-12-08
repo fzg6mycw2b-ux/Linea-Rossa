@@ -1,0 +1,12 @@
+giuliana.glb.txt (a binary glTF 2.0 file stored as base64 text)
+
+Based on "2016 Alfa Romeo Giulia Quadrifoglio" by Ddiaz Design
+https://sketchfab.com/3d-models/2016-alfa-romeo-giulia-quadrifoglio-8985b52ac8a84aaf90ccaa5669697001
+Licensed under CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Changes made for Linea Rossa: duplicate data removed, geometry simplified to about
+135,000 triangles, textures resized to 1024 px and converted to WebP, meshes compressed
+into one quantised binary file. In the game the paint, glass and tail-light materials are replaced at runtime.
+
+This adapted model is shared under the same licence (CC BY-NC-SA 4.0): non-commercial use only.
+Alfa Romeo, Giulia and Quadrifoglio are trademarks of their owner; this game is not affiliated with them.

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Linea Rossa</title>
+<meta name="claude:search" content="Linea Rossa is a 3D browser racing game with drifting physics: race AI opponents, set time-trial laps against your ghost, or score points in drift mode on a sunset coastal circuit and a mountain pine-forest ring. Pick from seven cars inspired by real performance cars, including an Italian twin-turbo QV super-saloon, and drive with on-screen touch controls on your phone. Arcade-sim racer in the spirit of classic sports-car racing games.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@500;700;800&family=Saira:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="loading" class="screen show">
+  <div class="load-box">
+    <div class="logo">LINEA <span>ROSSA</span></div>
+    <div id="load-msg">Warming up the engines…</div>
+    <div class="load-bar"><i id="load-bar"></i></div>
+  </div>
+</div>
+
+<!-- ============ MENU ============ -->
+<div id="menu" class="screen">
+  <header class="menu-head">
+    <div class="logo">LINEA <span>ROSSA</span></div>
+    <div class="menu-actions">
+      <button class="ghost-btn" id="btn-help">How to drive</button>
+      <button class="ghost-btn" id="btn-settings">Settings</button>
+    </div>
+  </header>
+
+  <section class="menu-left panel">
+    <h3>Mode</h3>
+    <div class="seg" id="mode-seg">
+      <button data-mode="race">Race</button>
+      <button data-mode="trial">Time trial</button>
+      <button data-mode="drift">Drift</button>
+    </div>
+    <p class="hint" id="mode-hint"></p>
+    <h3>Track</h3>
+    <div id="track-list"></div>
+    <div id="race-opts">
+      <h3>Race</h3>
+      <div class="row-opt"><label for="opt-opp">Opponents</label><div class="stepper"><button data-step="opp" data-d="-1" aria-label="Fewer opponents">−</button><output id="opt-opp">5</output><button data-step="opp" data-d="1" aria-label="More opponents">+</button></div></div>
+      <div class="row-opt"><label for="opt-laps">Laps</label><div class="stepper"><button data-step="laps" data-d="-1" aria-label="Fewer laps">−</button><output id="opt-laps">3</output><button data-step="laps" data-d="1" aria-label="More laps">+</button></div></div>
+      <div class="row-opt"><label>Difficulty</label><div class="seg small" id="diff-seg"><button data-diff="0">Easy</button><button data-diff="1">Pro</button><button data-diff="2">Legend</button></div></div>
+    </div>
+  </section>
+
+  <section class="menu-car panel">
+    <div class="car-nav">
+      <button class="arrow" id="car-prev" aria-label="Previous car">‹</button>
+      <div class="car-title">
+        <div class="car-make" id="car-make"></div>
+        <div class="car-model" id="car-model"></div>
+        <div class="car-tag" id="car-tag"></div>
+      </div>
+      <button class="arrow" id="car-next" aria-label="Next car">›</button>
+    </div>
+    <p class="car-blurb" id="car-blurb"></p>
+    <div class="stats" id="car-stats"></div>
+    <div class="swatches" id="swatches"></div>
+    <div class="color-name" id="color-name"></div>
+    <p class="credit" id="car-credit" hidden></p>
+    <button class="go" id="btn-start">Start</button>
+  </section>
+</div>
+
+<!-- ============ HUD ============ -->
+<div id="hud" class="screen">
+  <div class="hud-tl">
+    <div class="pos"><b id="h-pos">1</b><small id="h-posof">/6</small></div>
+    <div class="lapline"><span id="h-laplabel">Lap</span> <b id="h-lap">1/3</b></div>
+    <table class="times">
+      <tr><td>Time</td><td id="h-time">0:00.000</td></tr>
+      <tr><td>Last</td><td id="h-last">–</td></tr>
+      <tr><td>Best</td><td id="h-best">–</td></tr>
+    </table>
+    <div id="h-delta" class="delta"></div>
+  </div>
+  <canvas id="minimap" width="220" height="220"></canvas>
+  <div id="drift-box" class="drift-box"><div class="dl">Drift</div><div id="drift-score">0</div><div id="drift-combo"></div><div class="dl" id="drift-total">Total 0</div></div>
+  <div id="msg" class="msg"></div>
+  <div id="lights" class="lights"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="cluster">
+    <canvas id="tach" width="300" height="300"></canvas>
+    <div class="assist-row" id="assist-row"></div>
+  </div>
+  <div id="touch" class="touch">
+    <div id="tc-steer" class="tc-steer" aria-label="Steering: touch and hold left or right"><div class="tc-arrow" id="tc-left"><svg viewBox="0 0 24 24"><path d="M16 4.5v15L5.5 12z"/></svg></div><div class="tc-arrow" id="tc-right"><svg viewBox="0 0 24 24"><path d="M8 4.5v15L18.5 12z"/></svg></div></div>
+    <button id="tc-hb" aria-label="Handbrake">Handbrake</button>
+    <button id="tc-brake" aria-label="Brake">Brake</button>
+    <button id="tc-gas" aria-label="Throttle">Gas</button>
+    <div class="tc-top">
+      <button id="tc-reset" aria-label="Put the car back on the track"><svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg></button>
+      <button id="tc-cam" aria-label="Change camera"><svg viewBox="0 0 24 24"><path d="M9 4 7.2 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.2L15 4H9zm3 4.5A4.5 4.5 0 1 1 12 17.5 4.5 4.5 0 0 1 12 8.5zm0 2A2.5 2.5 0 1 0 12 15.5 2.5 2.5 0 0 0 12 10.5z"/></svg></button>
+      <button id="tc-pause" aria-label="Pause"><svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg></button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ PAUSE ============ -->
+<div id="pause" class="screen modal-bg">
+  <div class="modal small-modal">
+    <h2>Paused</h2>
+    <button class="go" id="p-resume">Resume</button>
+    <button class="wide" id="p-restart">Restart</button>
+    <button class="wide" id="p-settings">Settings</button>
+    <button class="wide" id="p-quit">Quit to menu</button>
+  </div>
+</div>
+
+<!-- ============ RESULTS ============ -->
+<div id="results" class="screen modal-bg">
+  <div class="modal">
+    <h2 id="r-title">Results</h2>
+    <p id="r-sub" class="hint"></p>
+    <table class="standings" id="r-table"></table>
+    <div class="modal-actions"><button class="go" id="r-again">Go again</button><button class="wide" id="r-menu">Menu</button></div>
+  </div>
+</div>
+
+<!-- ============ SETTINGS ============ -->
+<div id="settings" class="screen modal-bg">
+  <div class="modal">
+    <h2>Settings</h2>
+    <div class="set-grid">
+      <h3>Driving assists</h3>
+      <label class="tog"><input type="checkbox" id="s-tc"><span>Traction control</span><small>Stops wheelspin. Turn off for burnouts and power slides.</small></label>
+      <label class="tog"><input type="checkbox" id="s-esc"><span>Stability control</span><small>Catches spins. Always off in Drift mode.</small></label>
+      <label class="rng"><span>Counter-steer help</span><input type="range" id="s-steer" min="0" max="1" step="0.05"><output id="s-steer-o"></output></label>
+      <h3>Camera &amp; display</h3>
+      <div class="row-opt"><label>Camera</label><div class="seg small" id="cam-seg"><button data-cam="0">Chase</button><button data-cam="1">Far</button><button data-cam="2">Hood</button><button data-cam="3">Bumper</button></div></div>
+      <div class="row-opt"><label>Camera shake</label><div class="seg small" id="shake-seg"><button data-s="0">Off</button><button data-s="0.5">Low</button><button data-s="1">Full</button></div></div>
+      <div class="row-opt"><label>Graphics</label><div class="seg small" id="q-seg"><button data-q="max">Max</button><button data-q="high">Sharp</button><button data-q="low">Fast</button></div></div>
+      <p class="credit" id="q-info"></p>
+      <label class="rng"><span>Volume</span><input type="range" id="s-vol" min="0" max="1" step="0.05"><output id="s-vol-o"></output></label>
+    </div>
+    <div class="modal-actions"><button class="go" id="s-done">Done</button></div>
+  </div>
+</div>
+
+<!-- ============ HELP ============ -->
+<div id="help" class="screen modal-bg">
+  <div class="modal">
+    <h2>How to drive</h2>
+    <table class="keys">
+      <tr><td>Steer</td><td>Drag the left pad sideways: further is more lock</td></tr>
+      <tr><td>Accelerate</td><td>Hold <b>Gas</b></td></tr>
+      <tr><td>Brake / reverse</td><td>Hold <b>Brake</b> (when stopped it reverses)</td></tr>
+      <tr><td>Drift</td><td>Tap <b>Handbrake</b> while turning in</td></tr>
+      <tr><td>Change camera</td><td>Camera button, top right</td></tr>
+      <tr><td>Back on track</td><td>Reset button, top right</td></tr>
+      <tr><td>Pause</td><td>Pause button, top right</td></tr>
+    </table>
+    <h3>Driving tips</h3>
+    <ul class="tips">
+      <li>Brake in a straight line, ease off as you turn in, and squeeze the throttle on the way out. Rear-drive cars will step out if you floor it mid-corner.</li>
+      <li>To drift, turn in, tap the handbrake or stab the throttle (traction control off), then balance the slide with throttle and counter-steer. The Sprint 86 and Stampede GT are the easiest drifters.</li>
+      <li>Kerbs are fine to clip; grass and gravel slow you down hard.</li>
+      <li>Time trial saves a ghost of your best lap to chase.</li>
+    </ul>
+    <div class="modal-actions"><button class="go" id="h-done">Got it</button></div>
+  </div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
