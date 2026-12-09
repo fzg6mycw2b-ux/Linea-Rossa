@@ -54,6 +54,8 @@ function cityLit(mat, U, { wet = 0, puddles = false, facade = false, key = '' } 
           normal = normalize(mix(normal, nonPerturbedNormal, pud));`);
     }
     sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      // a headlight on a mirror-wet puddle reads as a bright sheen, not a white-out flare toward a camera in front of the car
+      reflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(1.2));
       {
         ${facade ? 'float hf = exp(-max(vCW.y - 1.5, 0.0) * 0.16);' : 'float hf = 1.0;'}
         vec3 cl = cityMap(tLM, vCW.xz, 0.0, ${LM_K.toFixed(1)}) * hf;

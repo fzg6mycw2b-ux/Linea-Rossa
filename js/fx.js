@@ -10,9 +10,17 @@ const SMOKE_VS = `
 attribute float size; attribute float alpha; attribute vec3 tint; attribute float rot;
 varying float vA; varying vec3 vC; varying vec2 vCS; varying float vR;
 uniform float scale; uniform float k; uniform vec3 fogColor; uniform float fogDensity;
+uniform vec3 uFocus; uniform float uOcc; uniform float uLight;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position,1.0);
   float d = -mv.z;
+  // keep the driven car readable: a puff fades as it nears the lens, and thins where it sits between the camera
+  // and the car (screen overlap with the car, and nearer than it). Smoke beside and behind the car is untouched.
+  vec4 fv = viewMatrix * vec4(uFocus, 1.0);
+  float dc = max(-fv.z, 0.5);
+  float over = 1.0 - smoothstep(2.8 / dc, (2.8 + size * 0.5) / dc, length(mv.xy / max(d, 0.1) - fv.xy / dc));
+  float occ = uOcc * over * smoothstep(0.3, 2.0, dc - d);
+  float near = smoothstep(1.5, 5.5, d);
   gl_PointSize = min(size * scale * k / d, 900.0 * k);
   // draw the puff a little nearer the camera along its own view ray (same place and size on screen): a flat
   // sprite sitting on the road is otherwise sliced by it in a hard horizontal line; pulled forward, the road
@@ -21,7 +29,7 @@ void main(){
   gl_Position = projectionMatrix * mv;
   // a point sprite is flat at one depth, so its fog and spin are the same for every pixel: worked out once here
   float fd = -mv.z, f = 1.0 - exp(-fogDensity*fogDensity*fd*fd);
-  vA = alpha; vC = mix(tint, fogColor, f); vCS = vec2(cos(rot), sin(rot)); vR = rot;
+  vA = alpha * near * (1.0 - 0.88 * occ); vC = mix(tint * uLight, fogColor, f); vCS = vec2(cos(rot), sin(rot)); vR = rot;
 }`;
 const SMOKE_FS = `
 varying float vA; varying vec3 vC; varying vec2 vCS; varying float vR;
@@ -64,7 +72,7 @@ export class FX {
       vertexShader: SMOKE_VS, fragmentShader: SMOKE_FS, transparent: true, depthWrite: false, depthTest: false,
       // accumulate premultiplied: colour blends as before, alpha builds up coverage for the composite
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
-      uniforms: { scale: { value: 800 }, k: { value: 1 }, fogColor: { value: new THREE.Color() }, fogDensity: { value: 0 }, tDepth: { value: null }, invRes: { value: new THREE.Vector2() } },
+      uniforms: { scale: { value: 800 }, k: { value: 1 }, fogColor: { value: new THREE.Color() }, fogDensity: { value: 0 }, tDepth: { value: null }, invRes: { value: new THREE.Vector2() }, uFocus: { value: new THREE.Vector3() }, uOcc: { value: 0 }, uLight: { value: 1 } },
     });
     this.points = new THREE.Points(g, this.smokeMat); this.points.frustumCulled = false; // drawn by renderSmoke, not with the scene
     this.live = 0;

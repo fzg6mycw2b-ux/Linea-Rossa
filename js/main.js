@@ -165,6 +165,37 @@ const input = new Input();
   for (const ev of ['dblclick', 'gesturestart', 'gesturechange']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
 }
 input.bindTouch(document);
+// Free look: drag open screen (not a button) to swing the camera round the car, pinch to zoom.
+// In a race the swing eases back behind the car once you drive on (zoom stays); in the menu it stays put.
+const look = { yaw: 0, pitch: 0, zoom: clamp(S.zoom || 1, 0.55, 2.4), mzoom: 1, idle: 99, pts: new Map(), pinch: 0 };
+{
+  const view = $('view');
+  const spread = () => { const [a, b] = [...look.pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  view.addEventListener('pointerdown', e => {
+    if (look.pts.size >= 2) return;
+    look.pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); look.idle = 0;
+    try { view.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+    look.pinch = look.pts.size === 2 ? spread() : 0;
+  });
+  view.addEventListener('pointermove', e => {
+    const p = look.pts.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; look.idle = 0;
+    if (look.pts.size === 2) { // pinch: fingers apart = closer
+      const d = spread();
+      if (look.pinch > 0 && d > 0) { const f = look.pinch / d; if (phase === 'menu') look.mzoom = clamp(look.mzoom * f, 0.6, 1.8); else look.zoom = clamp(look.zoom * f, 0.55, 2.4); }
+      look.pinch = d; return;
+    }
+    const k = Math.PI / Math.max(320, innerWidth); // a full-width swipe is half a turn
+    if (phase === 'menu') orbitA -= dx * k; else look.yaw -= dx * k; // the car follows the finger
+    look.pitch = clamp(look.pitch + dy * k * 0.8, -0.3, 0.95);
+  });
+  const up = e => {
+    if (!look.pts.delete(e.pointerId)) return;
+    look.pinch = 0;
+    if (!look.pts.size && S.zoom !== look.zoom) { S.zoom = look.zoom; save(); }
+  };
+  for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) view.addEventListener(ev, up);
+}
 
 // ---------------- track loading ----------------
 const trackCache = {};
@@ -193,6 +224,7 @@ async function loadTrack(id, force = false) {
   bloom.strength = bloomStrength = def.env.bloom || 0.38;
   bloom.highPassUniforms.maxBright.value = bloomCap = def.env.bloomCap || 30000;
   const fx = new FX(scene, S.quality);
+  fx.smokeMat.uniforms.uLight.value = def.env.smokeLight || 1; // night: smoke lit by the street, not glowing white
   cur = { id: def.id, ...tk, world, fx };
   fx.setView(renderer, camera, scene);
   setLoading(true, 'Polishing the paint…', 90); await nextFrame();
@@ -349,7 +381,7 @@ async function startSession(sameField = false) {
     ghostModel.root.visible = false; scene.add(ghostModel.root);
   }
   ghostRec = null; ghostT = -1;
-  camState.init = false;
+  camState.init = false; look.yaw = look.pitch = 0;
   camera.clearViewOffset();
   showScreen('hud');
   $('drift-box').classList.toggle('show', !!drift);
@@ -559,6 +591,21 @@ const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
 function addTrauma(a) { camState.trauma = Math.min(1, camState.trauma + a); }
 function dist2Cam(c) { const dx = c.veh.x - camera.position.x, dz = c.veh.z - camera.position.z; return dx * dx + dz * dz; }
 
+const UP = new THREE.Vector3(0, 1, 0);
+// once you drive on and leave the screen alone, a swung camera drifts back behind the car
+function freeLookEase(dt, spd) {
+  look.idle += dt;
+  look.yaw = Math.atan2(Math.sin(look.yaw), Math.cos(look.yaw));
+  if (look.pts.size || look.idle < 1.2 || spd < 6) return;
+  const t = 1 - Math.exp(-dt * 1.6);
+  look.yaw -= look.yaw * t; look.pitch -= look.pitch * t;
+  if (Math.abs(look.yaw) < 1e-3) look.yaw = 0; if (Math.abs(look.pitch) < 1e-3) look.pitch = 0;
+}
+// pull a camera position back inside the track walls (street circuit)
+function keepInsideWalls(p, margin) {
+  const q = query(cur.T, p.x, p.z, -1, menuQ), lim = (q.lat > 0 ? q.wallR : q.wallL) - margin;
+  if (Math.abs(q.lat) > lim) { const d = (Math.abs(q.lat) - lim) * Math.sign(q.lat); p.x -= q.nx * d; p.z -= q.nz * d; }
+}
 function updateCamera(dt, c) {
   const v = c.veh, m = c.model;
   const spd = v.speed;
@@ -577,13 +624,21 @@ function updateCamera(dt, c) {
     const dist = ((far ? 8.8 : 6.1) + Math.min(spd, 80) * 0.018) * (1 + 0.12 * port);
     const h = (far ? 2.9 : 1.85) + Math.min(spd, 80) * 0.003;
     const R = c.rp || v;
-    tmpV.set(R.x - Math.sin(camState.yaw) * dist, R.y + h, R.z - Math.cos(camState.yaw) * dist);
+    // free look: swing (yaw), tilt (pitch) and zoom on top of the chase position, measured round the car
+    freeLookEase(dt, spd);
+    const yaw = camState.yaw + look.yaw, rad = Math.hypot(h, dist) * look.zoom;
+    const el = clamp(Math.atan2(h, dist) + look.pitch, 0.04, 1.35);
+    const hd = rad * Math.cos(el);
+    tmpV.set(R.x - Math.sin(yaw) * hd, R.y + rad * Math.sin(el), R.z - Math.cos(yaw) * hd);
+    if (cur.def.env.city) keepInsideWalls(tmpV, 1.0); // street circuit: never behind the fence or inside a building
     const gy = Math.max(c.groundY, terrainHeight(cur.G, tmpV.x, tmpV.z)) + 0.7;
     if (tmpV.y < gy) tmpV.y = gy;
     if (!camState.init) camState.pos.copy(tmpV);
     camState.pos.lerp(tmpV, 1 - Math.exp(-dt * 14));
     camera.position.copy(camState.pos);
-    tmpV2.set(R.x + Math.sin(camState.yaw) * (3.5 - 1.2 * port), R.y + 0.95 - 0.55 * port, R.z + Math.cos(camState.yaw) * (3.5 - 1.2 * port));
+    // look ahead of the car when behind it; at the car itself once swung round it
+    const ahead = (3.5 - 1.2 * port) * clamp(1 - (Math.abs(look.yaw) + Math.abs(look.pitch)) * 1.6, 0, 1);
+    tmpV2.set(R.x + Math.sin(camState.yaw) * ahead, R.y + 0.95 - 0.55 * port, R.z + Math.cos(camState.yaw) * ahead);
     camera.lookAt(tmpV2);
     fov = 56 + clamp(spd * 0.24, 0, 24);
   } else {
@@ -596,6 +651,8 @@ function updateCamera(dt, c) {
     m.body.localToWorld(tmpV2);
     camera.position.copy(tmpV);
     camera.lookAt(tmpV2);
+    freeLookEase(dt, spd);
+    if (look.yaw || look.pitch) { camera.rotateOnWorldAxis(UP, look.yaw); camera.rotateX(-look.pitch * 0.6); } // look round from the seat
     fov = 66 + clamp(spd * 0.16, 0, 18);
   }
   camState.init = true;
@@ -889,7 +946,7 @@ function setPaused(p) {
 async function goMenu() {
   clearSession();
   audio.stopAmbience();
-  phase = 'menu'; paused = false; rivals = null;
+  phase = 'menu'; paused = false; rivals = null; look.yaw = look.pitch = 0;
   if (!await loadTrack(S.track)) buildShowcase();
   renderMenu();
   showScreen('menu');
@@ -1065,7 +1122,7 @@ function update(dt, inp) {
   }
   if (!paused && player) {
     pIn.throttle = inp.throttle; pIn.brake = inp.brake; pIn.steer = inp.steer; pIn.handbrake = inp.handbrake; pIn.analog = inp.analog; pIn.helper = !!S.helper && S.mode !== 'drift';
-    if (ed.has('camera')) { S.cam = (S.cam + 1) % 4; save(); camState.init = false; }
+    if (ed.has('camera')) { S.cam = (S.cam + 1) % 4; save(); camState.init = false; look.yaw = look.pitch = 0; }
     if (ed.has('reset') && phase === 'race' && !player.finished) { player.resetToTrack(); cur.fx.skidBreak('You0'); camState.init = false; if (drift) loseDrift('Reset'); }
     // countdown
     if (phase === 'countdown') {
@@ -1098,7 +1155,11 @@ function update(dt, inp) {
       ghostModel.root.rotation.y = lerpAngle(p[o + 3], p[o + 7], f);
     } else ghostModel.root.visible = false;
   }
-  if (player) updateCamera(dt, player);
+  if (player) {
+    updateCamera(dt, player);
+    const su = cur.fx.smokeMat.uniforms; // smoke thins between the chase camera and your car
+    su.uFocus.value.set(player.model.root.position.x, player.model.root.position.y + 0.7, player.model.root.position.z); su.uOcc.value = S.cam <= 1 ? 1 : 0;
+  }
   cur.world.update(dt, player ? tmpV.set(player.veh.x, player.veh.y, player.veh.z) : camera.position, player ? player.veh.heading : 0);
   if (!paused) { cur.fx.update(dt); updateVoices(dt); }
   updateHud(dt);
@@ -1113,7 +1174,7 @@ function update(dt, inp) {
 function menuFrame(dt) {
   if (!showcase) return;
   const p = showcase.root.position;
-  orbitA += dt * 0.12;
+  if (!look.pts.size) orbitA += dt * 0.12;
   // frame the car in the free space between the menu panels, sized to fit it
   const w = innerWidth, h = innerHeight;
   const L = document.querySelector('.menu-left').getBoundingClientRect(), R = document.querySelector('.menu-car').getBoundingClientRect();
@@ -1128,12 +1189,11 @@ function menuFrame(dt) {
     cy = (R.bottom + L.top) / 2;
     r = len * 0.7 * h / (0.9 * free * 2 * t);
   }
-  r = clamp(r, 7.5, 17);
-  camera.position.set(p.x + Math.sin(orbitA) * r, p.y + 1.3 + r * 0.06 + Math.sin(orbitA * 0.7) * 0.25, p.z + Math.cos(orbitA) * r);
-  if (cur.def.env.city) { // street circuit: keep the orbit inside the walls (fences and crowds stand right behind them)
-    const q = query(cur.T, camera.position.x, camera.position.z, -1, menuQ), lim = (q.lat > 0 ? q.wallR : q.wallL) - 1.2;
-    if (Math.abs(q.lat) > lim) { const d = (Math.abs(q.lat) - lim) * Math.sign(q.lat); camera.position.x -= q.nx * d; camera.position.z -= q.nz * d; }
-  }
+  r = clamp(r, 7.5, 17) * look.mzoom;
+  const lift = look.pitch * r * 0.7;
+  camera.position.set(p.x + Math.sin(orbitA) * r, p.y + 1.3 + r * 0.06 + Math.sin(orbitA * 0.7) * 0.25 + lift, p.z + Math.cos(orbitA) * r);
+  if (camera.position.y < p.y + 0.35) camera.position.y = p.y + 0.35;
+  if (cur.def.env.city) keepInsideWalls(camera.position, 1.2); // street circuit: fences and crowds stand right behind the walls
   tmpV.set(p.x, p.y + 0.55, p.z);
   camera.lookAt(tmpV);
   camera.setViewOffset(w, h, w / 2 - cx, h / 2 - cy, w, h);
