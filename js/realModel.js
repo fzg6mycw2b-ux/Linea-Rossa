@@ -13,6 +13,46 @@ export const modelErrors = {}; // spec.id -> why the detailed model could not be
 
 // Models ship as base64 text (the host only serves certain file types): fetch, decode, and hand the bytes to GLTFLoader.
 // Loads only what is asked for (the menu car, then the race field); repeated calls share the same download.
+// Decoded bytes are kept in the browser's Cache Storage, so a car downloads once per device rather than once per race.
+// MODEL_REV must go up whenever any file in assets/cars changes, or phones keep the old copy.
+const MODEL_REV = 1, CACHE = 'linea-rossa-cars-' + MODEL_REV;
+const cacheP = (async () => {
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith('linea-rossa-cars-') && k !== CACHE).map(k => caches.delete(k)));
+    return await caches.open(CACHE);
+  } catch (e) { return null; } // no Cache Storage here (private mode, sandboxed frame): download each time
+})();
+const b64ToBytes = s => {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s); // native decoder (Safari 18.2+)
+  const bin = atob(s), b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+};
+async function download(spec) {
+  const cache = await cacheP;
+  if (cache) try { const hit = await cache.match(spec.glb); if (hit) return await hit.arrayBuffer(); } catch (e) { /* fall through to the network */ }
+  const res = await fetch(spec.glb);
+  if (!res.ok) throw new Error('download failed (' + res.status + ')');
+  const bytes = b64ToBytes((await res.text()).trim());
+  if (cache) cache.put(spec.glb, new Response(bytes, { headers: { 'content-type': 'model/gltf-binary' } })).catch(() => {});
+  return bytes.buffer;
+}
+const fetched = new Map(); // spec.id -> promise of the file's bytes, downloaded ahead of the race but not yet parsed
+const bytesOf = spec => {
+  if (!fetched.has(spec.id)) fetched.set(spec.id, download(spec).catch(err => { fetched.delete(spec.id); throw err; }));
+  return fetched.get(spec.id);
+};
+// Gets the next race's cars ready in the background while the menu is up: all downloads start at once, then the
+// models are parsed one at a time with a pause between, so the menu never stalls for long.
+let parseQueue = Promise.resolve();
+// wanted(spec) is asked again just before each parse, so a car the player no longer needs (or a race that has
+// already started) is never parsed mid-game.
+export function prefetchRealModels(specs, wanted = () => true) {
+  for (const s of specs) if (s.glb && !loaded.has(s.id) && !modelErrors[s.id]) bytesOf(s).then(() => {
+    parseQueue = parseQueue.then(() => new Promise(r => setTimeout(r, 150))).then(() => wanted(s) && preloadRealModels([s]));
+  }, () => {});
+}
 const pending = new Map(); // spec.id -> promise
 export async function preloadRealModels(specs, onProgress = () => {}) {
   const list = specs.filter(s => s.glb && !loaded.has(s.id) && !modelErrors[s.id]);
@@ -23,14 +63,12 @@ export async function preloadRealModels(specs, onProgress = () => {}) {
     return pending.get(spec.id).then(() => { done++; onProgress(done / list.length); });
   }));
 }
+const loader = new GLTFLoader();
 async function loadOne(spec) {
   try {
-    const res = await fetch(spec.glb);
-    if (!res.ok) throw new Error('download failed (' + res.status + ')');
-    const b64 = (await res.text()).trim();
-    const bin = atob(b64), bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const gltf = await new Promise((ok, no) => new GLTFLoader().parse(bytes.buffer, '', ok, no));
+    const buf = await bytesOf(spec);
+    fetched.delete(spec.id); // the parsed scene replaces the raw bytes
+    const gltf = await loader.parseAsync(buf, '');
     prepare(gltf.scene);
     loaded.set(spec.id, { scene: gltf.scene });
   } catch (err) {

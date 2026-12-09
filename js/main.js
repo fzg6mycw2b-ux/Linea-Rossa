@@ -7,8 +7,8 @@ import { TRACKS, buildTrack, buildTerrain, terrainHeight } from './trackCore.js'
 import { CARS, carById, peakPower } from './cars.js';
 import { buildWorld, gridSlot } from './world.js';
 import { buildCarModel } from './carModel.js';
-import { buildRealModel, hasRealModel, preloadRealModels, releaseRealModels, modelErrors } from './realModel.js';
-import { FX } from './fx.js';
+import { buildRealModel, hasRealModel, preloadRealModels, prefetchRealModels, releaseRealModels, modelErrors } from './realModel.js';
+import { FX, SmokePass } from './fx.js';
 import { AudioSys } from './audio.js';
 import { Input } from './input.js';
 import { RaceCar, collideCars } from './race.js';
@@ -83,7 +83,7 @@ const FinishMaterial = new THREE.RawShaderMaterial({
       gl_FragColor = vec4(col, 1.0);
     }`,
 });
-let composer, bloom, finish, resScale = 1;
+let composer, bloom, finish, smokePass, resScale = 1;
 // Max = the phone's native pixels (up to 3x), Sharp = up to 2x, Fast = 1.25x. Adaptive resolution trims it if frames get slow.
 const PR_CAP = { max: 3, high: 2, low: 1.25 };
 function pixelRatio() { return Math.min(devicePixelRatio || 1, PR_CAP[S.quality] || 2) * resScale; }
@@ -93,15 +93,19 @@ function buildComposer(test = {}) {
   renderer.setPixelRatio(pr);
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false);
-  const rt = new THREE.WebGLRenderTarget(w * pr, h * pr, { type: THREE.HalfFloatType, samples: hi ? 4 : 0 });
+  // the depth texture lets the smoke pass hide puffs behind the scene
+  const rt = new THREE.WebGLRenderTarget(w * pr, h * pr, { type: THREE.HalfFloatType, samples: hi ? 4 : 0, depthTexture: new THREE.DepthTexture(w * pr, h * pr) });
   if (composer) composer.dispose();
   composer = new EffectComposer(renderer, rt);
   composer.setPixelRatio(pr); composer.setSize(w, h);
   composer.addPass(new RenderPass(scene, camera));
+  if (!smokePass) smokePass = new SmokePass(() => cur && cur.fx, camera);
+  composer.addPass(smokePass);
   bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.38, 0.5, 0.92);
   composer.addPass(bloom);
   finish = new ShaderPass(FinishMaterial);
   finish.uniforms.res.value.set(w, h);
+  finish.needsSwap = false; // it draws to the screen: swapping would only make the composer allocate a second full-size target
   composer.addPass(finish);
   camera.aspect = w / h; camera.updateProjectionMatrix();
 }
@@ -130,6 +134,26 @@ addEventListener('resize', () => {
 const audio = new AudioSys();
 audio.volume = S.volume;
 const input = new Input();
+// iOS opens its text magnifier on a double tap (and double-tap-and-hold) whatever the CSS says; the only cure is to
+// cancel the second touchstart of a quick pair on the same spot. That would also swallow the second tap's click,
+// so a quick second tap on a menu button or toggle is clicked by hand. Sliders, scrolling and the in-race controls
+// (pointer events, which still fire) are unaffected.
+{
+  let last = 0, lx = 0, ly = 0, held = null;
+  document.addEventListener('touchstart', e => {
+    const t = e.changedTouches[0], quick = e.timeStamp - last < 400 && Math.hypot(t.clientX - lx, t.clientY - ly) < 40;
+    last = e.timeStamp; lx = t.clientX; ly = t.clientY;
+    if (!quick || e.touches.length !== 1 || e.target.closest('input[type=range]')) return;
+    e.preventDefault();
+    held = { el: e.target.closest('button, label, a, input'), x: t.clientX, y: t.clientY };
+  }, { passive: false });
+  document.addEventListener('touchend', e => {
+    if (!held) return;
+    const t = e.changedTouches[0], h = held; held = null;
+    if (h.el && Math.hypot(t.clientX - h.x, t.clientY - h.y) < 12) h.el.click();
+  });
+  for (const ev of ['dblclick', 'gesturestart', 'gesturechange']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+}
 input.bindTouch(document);
 
 // ---------------- track loading ----------------
@@ -209,14 +233,28 @@ function clearSession() {
 // Opponents for a race. At most MAX_REAL different detailed models share the track (each holds its own textures, and
 // phones run short of graphics memory); extra opponents reuse them in other colours.
 const MAX_REAL = 4;
-let field = null, fieldKey = '';
+let field = null, fieldKey = '', rivals = null;
+// rivals: one shuffle per visit to the menu, so picking another car or grid size keeps the same opponents (whose
+// models are already downloading in the background) instead of drawing a new set.
 function pickField(pspec, n) {
-  const pool = CARS.filter(c => c.id !== pspec.id).sort(() => Math.random() - 0.5);
+  if (!rivals) rivals = CARS.slice().sort(() => Math.random() - 0.5);
   const out = []; let real = pspec.glb ? 1 : 0;
-  for (const c of pool) { if (out.length >= n) break; if (c.glb) { if (real >= MAX_REAL) continue; real++; } out.push(c); }
+  for (const c of rivals) { if (c.id === pspec.id) continue; if (out.length >= n) break; if (c.glb) { if (real >= MAX_REAL) continue; real++; } out.push(c); }
   for (let i = 0; out.length < n; i++) out.push(out[i]);
   return out;
 }
+const fieldSpecs = (pspec, f) => S.quality === 'low' ? [pspec] : [pspec, ...f]; // low quality races opponents on the simple body
+// While the menu is up, download the next race's cars so Start has little left to do.
+let prefetchTimer = 0;
+function schedulePrefetch() {
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(() => {
+    const pspec = carById(S.car);
+    if (phase !== 'menu' || (pspec.glb && !hasRealModel(pspec) && !modelErrors[pspec.id])) return; // the menu car goes first
+    prefetchRealModels(menuField(), c => phase === 'menu' && menuField().includes(c));
+  }, 800);
+}
+const menuField = () => { const pspec = carById(S.car); return fieldSpecs(pspec, pickField(pspec, S.mode === 'race' ? S.opp : 0)); };
 async function startSession(sameField = false) {
   const pspec = carById(S.car);
   const nOpp = S.mode === 'race' ? S.opp : 0;
@@ -224,7 +262,7 @@ async function startSession(sameField = false) {
   if (!sameField || !field || fieldKey !== key) { field = pickField(pspec, nOpp); fieldKey = key; }
   const keep = new Set([pspec.id, ...field.map(c => c.id)]);
   releaseRealModels(keep);
-  const need = [pspec, ...field].filter(c => c.glb && !hasRealModel(c) && !modelErrors[c.id]);
+  const need = fieldSpecs(pspec, field).filter(c => c.glb && !hasRealModel(c) && !modelErrors[c.id]);
   if (need.length) {
     setLoading(true, 'Bringing the cars to the grid…', 10); await nextFrame();
     await preloadRealModels([...new Set(need)], f => setLoading(true, 'Bringing the cars to the grid…', 10 + f * 85));
@@ -267,7 +305,7 @@ async function startSession(sameField = false) {
   raceTime = 0; finishOrder = []; resultsShown = false; doneTimer = 0;
   countdown = 0; lightsOn = 0; goDelay = 0.6 + Math.random() * 0.9;
   phase = 'countdown';
-  try { renderer.compile(scene, camera); } catch (e) { /* compiled on first draw instead */ } // AI cars, smoke and skid materials compile now, not mid-race
+  try { renderer.compile(scene, camera); smokePass.warm(renderer, composer.readBuffer); } catch (e) { /* compiled on first draw instead */ } // AI cars, smoke and skid materials compile now, not mid-race
   drift = S.mode === 'drift' ? { points: 0, mult: 1, time: 0, calm: 0, active: false, total: 0, best: 0, chain: 0 } : null;
   // ghost
   ghost = S.mode === 'trial' ? store.get(`ghost_${cur.id}`, null) : null;
@@ -813,7 +851,7 @@ function setPaused(p) {
 async function goMenu() {
   clearSession();
   audio.stopAmbience();
-  phase = 'menu'; paused = false;
+  phase = 'menu'; paused = false; rivals = null;
   await loadTrack(S.track);
   buildShowcase();
   renderMenu();
@@ -855,6 +893,7 @@ function renderMenu() {
     const recTxt = S.mode === 'drift' ? (dr ? `Record ${dr.toLocaleString()} pts` : '') : rec ? `Record ${fmt(rec.time)} · ${esc(carById(rec.car).model)}` : '';
     return `<button class="track-card ${t.id === S.track ? 'on' : ''}" data-track="${t.id}"><b>${esc(t.name)}</b><span>${esc(t.blurb)}</span>${recTxt ? `<em>${recTxt}</em>` : ''}</button>`;
   }).join('');
+  schedulePrefetch();
 }
 
 function changeCar(d) {
@@ -865,7 +904,7 @@ function changeCar(d) {
   buildShowcase(); renderMenu(); // simple body straight away, swapped for the detailed one when it arrives
   if (spec.glb && !hasRealModel(spec) && !modelErrors[spec.id]) preloadRealModels([spec]).then(() => {
     if (S.car !== spec.id || phase !== 'menu') return;
-    releaseRealModels(new Set([spec.id]));
+    releaseRealModels(new Set(menuField().map(c => c.id))); // keeps this car and the rivals already prepared
     buildShowcase(); renderMenu();
   });
 }
@@ -1089,7 +1128,7 @@ function menuFrame(dt) {
     showScreen('menu');
     requestAnimationFrame(frame);
     window.__game = { get cur() { return cur; }, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
-        testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, composer, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
+        testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, get composer() { return composer; }, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
       breakdown() { // triangles per top-level scene object, biggest first (test hook)
         const tri = o => { let n = 0; o.traverse(m => { if (m.isMesh && m.visible) { const g = m.geometry, c = g.index ? g.index.count : g.attributes.position.count; n += (c / 3) * (m.isInstancedMesh ? m.count : 1); } }); return n; };
         const rows = []; scene.children.forEach((c, i) => c.children.length > 3 ? c.children.forEach(k => rows.push([(c.name || 'grp' + i) + '/' + (k.name || k.type), Math.round(tri(k))])) : rows.push([c.name || c.type + i, Math.round(tri(c))]));
