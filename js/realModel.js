@@ -15,7 +15,7 @@ export const modelErrors = {}; // spec.id -> why the detailed model could not be
 // Loads only what is asked for (the menu car, then the race field); repeated calls share the same download.
 // Decoded bytes are kept in the browser's Cache Storage, so a car downloads once per device rather than once per race.
 // MODEL_REV must go up whenever any file in assets/cars changes, or phones keep the old copy.
-const MODEL_REV = 1, CACHE = 'linea-rossa-cars-' + MODEL_REV;
+const MODEL_REV = 2, CACHE = 'linea-rossa-cars-' + MODEL_REV;
 const cacheP = (async () => {
   try {
     const keys = await caches.keys();
