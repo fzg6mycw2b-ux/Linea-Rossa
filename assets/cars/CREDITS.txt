@@ -49,11 +49,17 @@ raven.glb.txt  (Sovereign Raven V)
   https://sketchfab.com/3d-models/cadillac-ct5-v-blackwing-39a10acff4e4463f90a08be3a80a78b0
   Sketchfab Standard licence  https://sketchfab.com/licenses
 
+k3.glb.txt  (Kessler K3 Competition)
+  "BMW M3 Competition G80" by SLB
+  https://sketchfab.com/3d-models/bmw-m3-competition-g80-0550ac4d2a3846b3bb75370eb8ef84c1
+  CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
+
 Changes made for Linea Rossa (all models): parts regrouped into one body, four wheels and four brake callipers;
 duplicate data removed; geometry simplified; textures resized to at most 1024 px and converted to WebP; vertex data
 quantised; a lighter copy of each part added for drawing at a distance. Engines hidden under closed bonnets were removed
 from the GT-R, Mustang and Giulia models, and a flat shadow plane from the Stradale model. The Blackwing's tail-lamp lenses were split from its window glass
-so they can light up. In the game the paint
+so they can light up. The M3's vertices were rejoined (the source stored every triangle corner apart) and its faceted
+window and lamp glass given smooth normals so it could be simplified. In the game the paint
 and tail-light materials are replaced at runtime so the cars can be recoloured and show brake lights.
 
 The adapted models keep the licence of their source: the CC BY-NC-SA ones are shared under CC BY-NC-SA 4.0, the
