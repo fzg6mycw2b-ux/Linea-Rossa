@@ -15,6 +15,7 @@ import { FX, SmokePass } from './fx.js';
 // blocks. A ceiling well above anything visible (tone mapping turns ~16 into white) keeps every pixel finite.
 THREE.ShaderChunk.opaque_fragment += '\ngl_FragColor.rgb = min( gl_FragColor.rgb, vec3( 30000.0 ) );';
 import { AudioSys } from './audio.js';
+import { MenuMusic } from './music.js';
 import { Input } from './input.js';
 import { RaceCar, collideCars } from './race.js';
 import { AIDriver, buildRacingLine } from './ai.js';
@@ -32,7 +33,7 @@ const store = {
 };
 const S = Object.assign({
   car: 'giuliana', colors: {}, track: 'riviera', mode: 'race', opp: 5, laps: 3, diff: 1,
-  tc: true, esc: true, steer: 0.6, helper: true, cam: 0, quality: 'max', gfx: 3, shakeAmt: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1, volume: 0.8, units: 'kmh',
+  tc: true, esc: true, steer: 0.6, helper: true, cam: 0, quality: 'max', gfx: 3, shakeAmt: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1, volume: 0.8, music: 0.6, units: 'kmh',
 }, store.get('settings', {}));
 // v2: phones used to default to the low-res path, which looks soft on 3x screens. Move saved settings to the sharp default once.
 if (S.gfx !== 3) { S.gfx = 3; S.quality = 'max'; store.set('settings', S); }
@@ -143,6 +144,9 @@ addEventListener('resize', () => {
 // ---------------- systems ----------------
 const audio = new AudioSys();
 audio.volume = S.volume;
+const music = new MenuMusic(audio); music.level = S.music;
+// menu music plays while the menu is up and audio is unlocked (it needs a tap first on iPhone)
+const menuMusic = () => { if (phase === 'menu' && audio.ctx && !document.hidden) music.start(); };
 const input = new Input();
 // iOS opens its text magnifier on a double tap (and double-tap-and-hold) whatever the CSS says; the only cure is to
 // cancel the second touchstart of a quick pair on the same spot. That would also swallow the second tap's click,
@@ -353,7 +357,7 @@ async function startSession(sameField = false) {
     setLoading(false);
   }
   perf.acc = perf.n = perf.t = 0; // judge the frame rate on the race, not the menu
-  audio.init(); audio.setVolume(S.volume);
+  audio.init(); audio.setVolume(S.volume); music.stop(1.2);
   if (menuVoice) { menuVoice.dispose(); menuVoice = null; }
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
   clearMenuGrid();
@@ -968,6 +972,7 @@ async function goMenu() {
   if (!await loadTrack(S.track)) buildShowcase();
   renderMenu();
   showScreen('menu');
+  menuMusic();
 }
 
 // ---------------- menu UI ----------------
@@ -1052,6 +1057,7 @@ $('p-quit').onclick = () => { audio.resume(); goMenu(); };
 $('r-again').onclick = () => startSession(true);
 $('r-menu').onclick = () => goMenu();
 $('tc-pause').onclick = () => setPaused(true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) music.stop(0.3); else menuMusic(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && (phase === 'race' || phase === 'countdown') && !paused) setPaused(true); }); // switching apps pauses the race
 
 // settings modal
@@ -1093,6 +1099,7 @@ function openSettings() {
   $('s-tc').checked = S.tc; $('s-esc').checked = S.esc; $('s-helper').checked = S.helper;
   $('s-steer').value = S.steer; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%';
   $('s-vol').value = S.volume; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%';
+  $('s-music').value = S.music; $('s-music-o').textContent = Math.round(S.music * 100) + '%';
   for (const b of $('cam-seg').children) b.classList.toggle('on', +b.dataset.cam === S.cam);
   for (const b of $('q-seg').children) b.classList.toggle('on', b.dataset.q === S.quality);
   $('q-info').textContent = `Rendering at ${pixelRatio().toFixed(1)}x (your screen is ${(devicePixelRatio || 1).toFixed(0)}x). Max uses every pixel; it eases off by itself if the frame rate drops.${perf.last ? ` Running at about ${Math.round(1000 / perf.last)} fps.` : ''}`;
@@ -1110,6 +1117,7 @@ $('s-perf').onclick = () => speedTest();
 $('s-helper').onchange = e => { S.helper = e.target.checked; save(); };
 $('s-steer').oninput = e => { S.steer = +e.target.value; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%'; save(); applyAssists(); };
 $('s-vol').oninput = e => { S.volume = +e.target.value; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%'; save(); audio.setVolume(S.volume); };
+$('s-music').oninput = e => { S.music = +e.target.value; $('s-music-o').textContent = Math.round(S.music * 100) + '%'; save(); music.setLevel(S.music); };
 $('shake-seg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.shakeAmt = +b.dataset.s; save(); openSettings(); };
 $('cam-seg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.cam = +b.dataset.cam; save(); openSettings(); };
 $('q-seg').onclick = async e => {
@@ -1334,6 +1342,7 @@ function menuFrame(dt) {
     menuRev = Math.max(0, menuRev - dt);
     const tgt = menuRev > 0.6 ? s.redline * 0.72 : s.idle;
     menuRpm += (tgt - menuRpm) * Math.min(1, dt * (tgt > menuRpm ? 6 : 2.5));
+    music.duckTo(menuRev > 0.6 ? 0.55 : 1);
     menuVoice.update({ rpm: menuRpm || s.idle, throttle: menuRev > 0.6 ? 1 : 0, boost: menuRev > 0.6 ? 0.6 : 0, speed: 0, slip: 0, surface: 0, dt, master: 0.7 });
   }
   finish.uniforms.speed.value = 0; finish.uniforms.hit.value = 0; finish.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
@@ -1352,7 +1361,7 @@ function menuFrame(dt) {
     setLoading(false);
     showScreen('menu');
     requestAnimationFrame(frame);
-    window.__game = { get cur() { return cur; }, get showcase() { return showcase; }, menuGrid, cine, makeShot, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
+    window.__game = { get cur() { return cur; }, get showcase() { return showcase; }, menuGrid, cine, makeShot, music, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
         testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, get composer() { return composer; }, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
       breakdown() { // triangles per top-level scene object, biggest first (test hook)
         const tri = o => { let n = 0; o.traverse(m => { if (m.isMesh && m.visible) { const g = m.geometry, c = g.index ? g.index.count : g.attributes.position.count; n += (c / 3) * (m.isInstancedMesh ? m.count : 1); } }); return n; };
@@ -1381,6 +1390,7 @@ function menuFrame(dt) {
   }
 })();
 // first user gesture unlocks audio
-addEventListener('pointerdown', () => { if (audio.init() && phase === 'menu' && !menuVoice && showcase) { menuVoice = audio.createVoice(showcase.spec, true); } }, { once: true });
-addEventListener('keydown', () => { if (audio.init() && phase === 'menu' && !menuVoice && showcase) { menuVoice = audio.createVoice(showcase.spec, true); } }, { once: true });
+const unlockAudio = () => { if (audio.init() && phase === 'menu') { if (!menuVoice && showcase) menuVoice = audio.createVoice(showcase.spec, true); menuMusic(); } };
+addEventListener('pointerdown', unlockAudio, { once: true });
+addEventListener('keydown', unlockAudio, { once: true });
 }
