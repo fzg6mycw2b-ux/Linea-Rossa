@@ -269,7 +269,23 @@ const NAMES = ['Marco Ferrante', 'Lea Okafor', 'Sven Lindqvist', 'Ren Takeda', '
 // detailed model when the car has one (AI copies on Low quality keep the light built-in body)
 function makeCar(spec, color, opts = {}) {
   const m = (hasRealModel(spec) && !(opts.lod === 'low' && S.quality === 'low')) ? buildRealModel(spec, color, opts) : buildCarModel(spec, color, opts);
+  applyCarEnv(m.root);
   return m;
+}
+// A track may give cars their own reflections (the day tracks: see world.js carEnv); otherwise they use the scene's.
+// Materials can be shared between cars and kept across tracks, so this sets or clears them every time.
+function applyCarEnv(root) {
+  const ce = cur && cur.world.carEnv;
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m || !m.isMeshStandardMaterial) continue;
+      if (m.userData.ownEnv === undefined) m.userData.ownEnv = m.envMap, m.userData.ownEnvI = m.envMapIntensity;
+      if (m.userData.ownEnv) continue; // a material with its own map keeps it
+      const map = ce ? ce.map : null;
+      if (m.envMap !== map) { m.envMap = map; m.envMapIntensity = ce ? ce.intensity : m.userData.ownEnvI; m.needsUpdate = true; }
+    }
+  });
 }
 function colorFor(spec) { const i = S.colors[spec.id] ?? 0; return spec.colors[i % spec.colors.length][1]; }
 function buildShowcase() {
@@ -280,6 +296,7 @@ function buildShowcase() {
   m.root.position.set(slot.x, slot.y, slot.z); m.root.rotation.y = slot.heading;
   scene.add(m.root);
   showcase = m; showcase.spec = spec;
+  cine.shot = null; cine.n = 0; // a new car: open on it
   if (audio.ctx) {
     if (menuVoice) menuVoice.dispose();
     menuVoice = audio.createVoice(spec, true);
@@ -339,6 +356,7 @@ async function startSession(sameField = false) {
   audio.init(); audio.setVolume(S.volume);
   if (menuVoice) { menuVoice.dispose(); menuVoice = null; }
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
+  clearMenuGrid();
   clearSession();
   const T = cur.T, G = cur.G;
   const slotP = S.mode === 'race' ? Math.min(nOpp, Math.ceil(nOpp * 0.6)) : 0;
@@ -1171,10 +1189,89 @@ function update(dt, inp) {
   if (!warping) composer.render(dt);
 }
 
+// ---------------- menu: the grid and the cinematic camera ----------------
+// The next race's rivals park behind the player's car as their models arrive (the menu downloads them anyway), and an
+// idle camera cuts between authored shots (threejs-camera-direction: shots built in the car's own frame and sized
+// from its dimensions, one lens per shot, hard cuts with nothing smoothed across them). A finger on the open screen
+// takes the camera from exactly where it is; the show comes back after a while untouched.
+const menuGrid = { cars: [], placed: [], specs: [], key: '', busy: false, check: 0 };
+function clearMenuGrid() {
+  for (const m of menuGrid.placed) if (m) { scene.remove(m.root); m.dispose(); }
+  menuGrid.placed = []; menuGrid.cars = []; menuGrid.key = '';
+}
+function syncMenuGrid(dt) {
+  if ((menuGrid.check -= dt) > 0 || menuGrid.busy) return;
+  menuGrid.check = 0.4;
+  const specs = menuField().slice(1), key = cur.id + '|' + specs.map(c => c.id).join(',');
+  if (key !== menuGrid.key) {
+    clearMenuGrid(); menuGrid.key = key; menuGrid.specs = specs; menuGrid.placed = specs.map(() => null);
+    const first = new Map(); // colours as on the race grid: a repeated model takes the next colour along
+    menuGrid.colours = specs.map((c, i) => { if (!first.has(c)) first.set(c, (Math.random() * c.colors.length) | 0); return c.colors[(first.get(c) + specs.slice(0, i).filter(x => x === c).length) % c.colors.length][1]; });
+  }
+  // one car per check, shaders compiled before it shows, so no menu frame stalls
+  const i = menuGrid.placed.findIndex((m, k) => !m && !(specs[k].glb && !hasRealModel(specs[k]) && !modelErrors[specs[k].id]));
+  if (i < 0) return;
+  const m = makeCar(specs[i], menuGrid.colours[i], { lod: 'low' }), g = gridSlot(cur.T, i + 1);
+  m.root.position.set(g.x, g.y, g.z); m.root.rotation.y = g.heading;
+  const hidden = []; m.root.traverse(o => { if (!o.visible) { hidden.push(o); o.visible = true; } }); // the distance copies too
+  const prev = renderer.getRenderTarget(); renderer.setRenderTarget(composer.readBuffer);
+  menuGrid.busy = true;
+  const done = renderer.compileAsync(m.root, camera, scene).catch(() => {});
+  renderer.setRenderTarget(prev); for (const o of hidden) o.visible = false;
+  done.then(() => {
+    menuGrid.busy = false;
+    if (phase !== 'menu' || menuGrid.key !== key) { m.dispose(); return; }
+    scene.add(m.root); menuGrid.placed[i] = m; menuGrid.cars.push(m);
+  });
+}
+
+const cine = { on: true, shot: null, n: 0, idle: 0, blend: 0, from: { p: new THREE.Vector3(), q: new THREE.Vector3(), fov: 38 } };
+const CINE_BACK = 12; // seconds untouched before the show resumes
+const cv = { f: new THREE.Vector3(), s: new THREE.Vector3(), a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), d: new THREE.Vector3(), tgt: new THREE.Vector3() };
+const CINE_ORDER = ['orbit', 'front', 'crane', 'wheel', 'tele', 'rival', 'rear'];
+// A shot: duration, lens, and pose(e, rF) writing camera.position and cv.tgt for eased time e in 0..1.
+function makeShot(kind) {
+  const P = showcase.root.position, h = showcase.root.rotation.y, L = showcase.dims ? showcase.dims.length : 4.7;
+  const f = cv.f.set(Math.sin(h), 0, Math.cos(h)), sd = cv.s.set(Math.cos(h), 0, -Math.sin(h));
+  const side = Math.random() < 0.5 ? -1 : 1, rv = menuGrid.cars, last = rv.length ? rv.reduce((a, m) => (a.distanceToSquared(P) > m.root.position.distanceToSquared(P) ? a : m.root.position), P).clone() : null;
+  const at = (out, along, lat, up, base = P) => out.copy(base).addScaledVector(f, along).addScaledVector(sd, lat * side).setY(base.y + up);
+  const path = (a, b, ta, tb) => (e) => { camera.position.lerpVectors(a, b, e); cv.tgt.lerpVectors(ta, tb, e); };
+  switch (kind) {
+    case 'orbit': { const a0 = Math.random() * Math.PI * 2; return { dur: 9, fov: 38, pose: (e, rF, t) => {
+      const a = a0 + t * 0.14; camera.position.set(P.x + Math.sin(a) * rF, P.y + 1.15 + rF * 0.06, P.z + Math.cos(a) * rF); cv.tgt.set(P.x, P.y + 0.55, P.z); } }; }
+    case 'front': // low across the nose
+      return { dur: 6, fov: 32, pose: path(at(new THREE.Vector3(), L * 1.3, -4.6, 0.42), at(new THREE.Vector3(), L * 1.3, 4.6, 0.55), at(new THREE.Vector3(), L * 0.25, 0, 0.5), at(new THREE.Vector3(), L * 0.25, 0, 0.55)) };
+    case 'wheel': { // push in on the front wheel
+      const w = at(new THREE.Vector3(), L * 0.31, 0.95, 0.36);
+      return { dur: 5.5, fov: 28, pose: path(at(new THREE.Vector3(), L * 0.31 + 1.6, 2.6, 0.5), at(new THREE.Vector3(), L * 0.31 + 0.6, 1.9, 0.42), w, w) }; }
+    case 'crane': // high behind the grid, gliding up it toward pole (or up and over the car with no rivals yet)
+      if (last) return { dur: 8, fov: 42, pose: path(at(new THREE.Vector3(), -6, 0.6, 9, last), at(new THREE.Vector3(), -L * 1.6, 1.2, 4.2), new THREE.Vector3().lerpVectors(last, P, 0.35).setY(P.y + 0.6), at(new THREE.Vector3(), 0, 0, 0.6)) };
+      return { dur: 7, fov: 40, pose: path(at(new THREE.Vector3(), -L * 2, 0.5, 1.2), at(new THREE.Vector3(), -L * 1.2, 1.5, 7), at(new THREE.Vector3(), 0, 0, 0.6), at(new THREE.Vector3(), 0, 0, 0.5)) };
+    case 'tele': { // long lens low in front of pole, looking back down the whole grid, drifting sideways
+      if (!last) return null;
+      const mid = new THREE.Vector3().lerpVectors(P, last, 0.4).setY(P.y + 0.5);
+      return { dur: 7, fov: 16, pose: path(at(new THREE.Vector3(), 17, -2.4, 1.35), at(new THREE.Vector3(), 15, 2.4, 1.6), mid, mid) }; }
+    case 'rival': { // a slow turn round one of the rivals
+      if (!rv.length) return null;
+      const R = rv[(Math.random() * rv.length) | 0], Rp = R.root.position, a0 = R.root.rotation.y + (side > 0 ? 0.7 : -0.7), rr = 6.2;
+      return { dur: 6, fov: 34, pose: (e) => { const a = a0 + e * 0.6 * side; camera.position.set(Rp.x + Math.sin(a) * rr, Rp.y + 1.0, Rp.z + Math.cos(a) * rr); cv.tgt.set(Rp.x, Rp.y + 0.55, Rp.z); } }; }
+    case 'rear': // low behind, rising
+      return { dur: 6, fov: 34, pose: path(at(new THREE.Vector3(), -L * 1.05, 1.1, 0.4), at(new THREE.Vector3(), -L * 1.7, 2.6, 2.6), at(new THREE.Vector3(), 0, 0, 0.55), at(new THREE.Vector3(), 0, 0, 0.6)) };
+  }
+  return null;
+}
+function nextShot() {
+  for (let k = 0; k < CINE_ORDER.length; k++) {
+    const sh = makeShot(CINE_ORDER[cine.n++ % CINE_ORDER.length]);
+    if (sh) { sh.t = 0; return sh; }
+  }
+  return makeShot('orbit');
+}
+
 function menuFrame(dt) {
   if (!showcase) return;
   const p = showcase.root.position;
-  if (!look.pts.size) orbitA += dt * 0.12;
+  syncMenuGrid(dt);
   // frame the car in the free space between the menu panels, sized to fit it
   const w = innerWidth, h = innerHeight;
   const L = document.querySelector('.menu-left').getBoundingClientRect(), R = document.querySelector('.menu-car').getBoundingClientRect();
@@ -1189,17 +1286,49 @@ function menuFrame(dt) {
     cy = (R.bottom + L.top) / 2;
     r = len * 0.7 * h / (0.9 * free * 2 * t);
   }
-  r = clamp(r, 7.5, 17) * look.mzoom;
-  const lift = look.pitch * r * 0.7;
-  camera.position.set(p.x + Math.sin(orbitA) * r, p.y + 1.3 + r * 0.06 + Math.sin(orbitA * 0.7) * 0.25 + lift, p.z + Math.cos(orbitA) * r);
-  if (camera.position.y < p.y + 0.35) camera.position.y = p.y + 0.35;
+  const rF = clamp(r, 7.5, 17);
+  if (look.pts.size) {
+    if (cine.on) { // hand over: start the manual orbit from the shot's own camera position
+      cine.on = false;
+      const dx = camera.position.x - p.x, dz = camera.position.z - p.z;
+      orbitA = Math.atan2(dx, dz); look.mzoom = clamp(Math.hypot(dx, dz) / rF, 0.6, 1.8);
+      const R2 = rF * look.mzoom; look.pitch = clamp((camera.position.y - p.y - 1.3 - R2 * 0.06 - Math.sin(orbitA * 0.7) * 0.25) / (R2 * 0.7), -0.3, 0.95);
+      cine.from.p.copy(camera.position); cine.from.q.copy(cv.tgt); cine.from.fov = camera.fov; cine.blend = 1;
+    }
+    cine.idle = 0;
+  } else if (!cine.on && (cine.idle += dt) > CINE_BACK) { cine.on = true; cine.shot = null; }
+  let fov = 38;
+  if (cine.on) {
+    if (!cine.shot || cine.shot.t >= cine.shot.dur) cine.shot = nextShot(); // a hard cut
+    const sh = cine.shot; sh.t += dt;
+    if (cine.forceFrac !== undefined) sh.t = cine.forceFrac * sh.dur; // test hook: hold a shot at one moment
+    const u = Math.min(1, sh.t / sh.dur), e = 0.6 * u + 0.4 * (0.5 - 0.5 * Math.cos(Math.PI * u));
+    sh.pose(e, rF, sh.t); fov = sh.fov;
+    if (camera.position.y < p.y + 0.3) camera.position.y = p.y + 0.3;
+    if (camera.position.y < p.y + 6) keepInsideWalls(camera.position, 1.0); // low shots stay on the track side of the barriers and boards
+  } else {
+    if (!look.pts.size) orbitA += dt * 0.12;
+    r = rF * look.mzoom;
+    const lift = look.pitch * r * 0.7;
+    camera.position.set(p.x + Math.sin(orbitA) * r, p.y + 1.3 + r * 0.06 + Math.sin(orbitA * 0.7) * 0.25 + lift, p.z + Math.cos(orbitA) * r);
+    if (camera.position.y < p.y + 0.35) camera.position.y = p.y + 0.35;
+    cv.tgt.set(p.x, p.y + 0.55, p.z);
+    if (cine.blend > 0) { // ease out of the shot's aim and lens over half a second
+      cine.blend = Math.max(0, cine.blend - dt * 2); const b = cine.blend * cine.blend * (3 - 2 * cine.blend);
+      camera.position.lerp(cine.from.p, b); cv.tgt.lerp(cine.from.q, b); fov = 38 + (cine.from.fov - 38) * b;
+    }
+  }
   if (cur.def.env.city) keepInsideWalls(camera.position, 1.2); // street circuit: fences and crowds stand right behind the walls
-  tmpV.set(p.x, p.y + 0.55, p.z);
-  camera.lookAt(tmpV);
+  camera.lookAt(cv.tgt);
   camera.setViewOffset(w, h, w / 2 - cx, h / 2 - cy, w, h);
-  if (camera.fov !== 38) { camera.fov = 38; camera.updateProjectionMatrix(); }
-  camState.fov = 38;
-  cur.world.update(dt, p, showcase.root.rotation.y);
+  if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  camState.fov = fov;
+  for (const m of menuGrid.cars) if (m.setLod) m.setLod(camera.position.distanceTo(m.root.position)); // rivals as in a race; your car stays full detail
+  // day tracks: centre the sun's shadow map on the grid so the parked rivals get shadows too. The night track keeps
+  // it on your car, because its headlight beam and nearby street lights are placed from the same point.
+  const back = menuGrid.cars.length && !cur.def.env.city ? menuGrid.cars.reduce((a, m) => (a.distanceToSquared(p) > m.root.position.distanceToSquared(p) ? a : m.root.position), p) : p;
+  cv.d.lerpVectors(p, back, 0.5);
+  cur.world.update(dt, cv.d, showcase.root.rotation.y);
   if (menuVoice) {
     const s = showcase.spec;
     menuRev = Math.max(0, menuRev - dt);
@@ -1223,7 +1352,7 @@ function menuFrame(dt) {
     setLoading(false);
     showScreen('menu');
     requestAnimationFrame(frame);
-    window.__game = { get cur() { return cur; }, get showcase() { return showcase; }, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
+    window.__game = { get cur() { return cur; }, get showcase() { return showcase; }, menuGrid, cine, makeShot, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
         testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, get composer() { return composer; }, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
       breakdown() { // triangles per top-level scene object, biggest first (test hook)
         const tri = o => { let n = 0; o.traverse(m => { if (m.isMesh && m.visible) { const g = m.geometry, c = g.index ? g.index.count : g.attributes.position.count; n += (c / 3) * (m.isInstancedMesh ? m.count : 1); } }); return n; };

@@ -528,17 +528,20 @@ export function buildWorld(renderer, scene, T, G, quality) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   const sky2 = new Sky(); sky2.scale.setScalar(1000);
-  // fill light only: the sun disc inside an environment map is a second, shadowless sun that lights every shadow
-  // (threejs-lighting-and-gi). The real sun is the directional light.
-  sky2.material.fragmentShader = sky2.material.fragmentShader.replace('vSunE * 19000.0', 'vSunE * 0.0');
   for (const k in su) if (sky2.material.uniforms[k]) sky2.material.uniforms[k].value = su[k].value.clone ? su[k].value.clone() : su[k].value;
   envScene.add(sky2);
   const groundDisk = new THREE.Mesh(new THREE.CircleGeometry(900, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(env.grass[0]).multiplyScalar(0.5) }));
   groundDisk.position.y = -20; envScene.add(groundDisk);
+  // Cars keep the reflections they were tuned with: the whole sky, sun disc included, at 0.62. Glossy paint is mostly
+  // reflection, so the world's lower fill below would leave it flat (main.js applyCarEnv gives every car material this).
+  const carEnvRT = pmrem.fromScene(envScene, 0.02, 1, 5000);
+  // world fill only: the sun disc inside an environment map is a second, shadowless sun that lights every shadow
+  // (threejs-lighting-and-gi). The real sun is the directional light.
+  sky2.material.fragmentShader = sky2.material.fragmentShader.replace('vSunE * 19000.0', 'vSunE * 0.0'); sky2.material.needsUpdate = true;
   const envRT = pmrem.fromScene(envScene, 0.02, 1, 5000);
   scene.environment = envRT.texture;
   scene.environmentIntensity = env.envIntensity ?? 0.62; // sky fill, set per track to a clear-sky sun:sky ratio (threejs-lighting-and-gi sun-sky.mjs)
-  disposables.push(envRT, pmrem);
+  disposables.push(envRT, carEnvRT, pmrem);
 
   const noiseT = fbmNoiseTex(256, 7);
   const SB = { tSBTerr: { value: null }, tSBObj: { value: null }, uSB: { value: new THREE.Vector4(0, 0, 0, 0) }, uSBFocus: { value: new THREE.Vector3() } };
@@ -1013,7 +1016,7 @@ export function buildWorld(renderer, scene, T, G, quality) {
 
   let t = 0;
   const world = {
-    group, sun, sunDir, lampMats, seaMat, sb: SB,
+    group, sun, sunDir, lampMats, seaMat, sb: SB, carEnv: { map: carEnvRT.texture, intensity: 0.62 },
     update(dt, focus) {
       t += dt; dome.material.uniforms.uTime.value = t;
       sun.position.copy(focus).addScaledVector(sunDir, 250);
