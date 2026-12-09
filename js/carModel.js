@@ -220,7 +220,7 @@ export function buildCarModel(spec, colorHex, { ghost = false, lod = 'high' } = 
       spin.add(barrel);
       const lip = new THREE.Mesh(new THREE.TorusGeometry(rimR * 0.98, 0.018, 6, 28).rotateY(Math.PI / 2), rimMat);
       lip.position.x = side * tireW * 0.42; spin.add(lip);
-      const nSp = spec.id === 'sprint' ? 8 : spec.id === 'giuliana' ? 5 : 10;
+      const nSp = spec.id === 'giuliana' ? 5 : 10;
       for (let k = 0; k < nSp; k++) {
         const sp = new THREE.Mesh(spokeGeo, rimMat);
         sp.rotation.x = (k / nSp) * Math.PI * 2; sp.position.x = side * tireW * 0.36;

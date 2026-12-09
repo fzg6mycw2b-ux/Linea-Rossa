@@ -295,7 +295,7 @@ async function startSession(sameField = false) {
       const a = c.veh.assists;
       a.tc = S.tc; a.esc = S.mode === 'drift' ? false : S.esc; a.autoGear = true; a.steer = S.steer;
     } else {
-      const skill = DIFF[S.diff] * (0.985 + Math.random() * 0.03) * (spec.id === 'sprint' ? 1.02 : 1);
+      const skill = DIFF[S.diff] * (0.985 + Math.random() * 0.03);
       const d = new AIDriver(c, T, cur.line, skill);
       c.veh.assists.tc = true; c.veh.assists.esc = true; c.veh.assists.steer = 0.6;
       c.ai = d; ais.push(d); ai++;

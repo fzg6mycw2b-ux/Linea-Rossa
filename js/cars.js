@@ -207,28 +207,30 @@ export const CARS = [
     wheelColor: 0x1a1a1a, caliper: 0xd8a010,
   },
   {
-    id: 'sprint', make: 'Hikari', model: 'Sprint 86', tag: 'Lightweight eighties hatch',
-    blurb: '130 hp twin-cam, 970 kg and a limited-slip diff. Slow on paper, endlessly fun sideways. Pure drift school.',
-    based: 'Japanese 80s drift hero',
-    mass: 970, wheelbase: 2.40, cgFront: 0.53, cgH: 0.50, trackW: 1.36, wheelR: 0.29,
-    drive: 'RWD', frontTorque: 0, mu: 1.02, inertiaK: 1.0,
-    torque: [[800, 95], [2500, 125], [4000, 140], [5800, 149], [6600, 140], [7800, 118]],
-    idle: 900, redline: 7600, limiter: 7800,
-    gears: [3.587, 2.022, 1.384, 1.0, 0.861], final: 4.3, shiftTime: 0.22,
-    cdA: 0.66, downforce: 0.0, brake: 9500, maxSteer: 0.62,
-    turbo: false, sound: { type: 'i4', cyl: 4, res: 260, rough: 0.2, bright: 0.8 },
+    id: 'raven', make: 'Sovereign', model: 'Raven V', tag: 'Supercharged V8 saloon',
+    blurb: 'Supercharged 6.2 V8 with 893 Nm, rear drive and four doors. Heavy, loud and gloriously rude.',
+    based: 'American super-saloon',
+    mass: 1870, wheelbase: 2.95, cgFront: 0.52, cgH: 0.51, trackW: 1.62, wheelR: 0.34,
+    drive: 'RWD', frontTorque: 0, mu: 1.12, inertiaK: 1.15,
+    // supercharged: full boost at any rpm, no lag (so turbo: false) but a whine that climbs with the revs
+    torque: [[700, 420], [2000, 780], [3600, 893], [4400, 880], [5500, 810], [6500, 732], [6700, 690]],
+    idle: 700, redline: 6500, limiter: 6600,
+    gears: [4.70, 2.99, 2.15, 1.77, 1.52, 1.28, 1.0, 0.85, 0.69, 0.64], final: 2.85, shiftTime: 0.12,
+    cdA: 0.76, downforce: 0.05, brake: 19000, maxSteer: 0.57,
+    turbo: false, supercharger: true, sound: { type: 'v8', cyl: 8, res: 115, rough: 0.55, bright: 0.55 },
     body: {
-      style: 'hatch', length: 4.2, width: 1.63, height: 1.34, wheelArch: 0.33,
-      lower: [[0.00, 0.28], [0.0, 0.60], [0.03, 0.70], [0.25, 0.71], [0.70, 0.68], [0.88, 0.66], [0.98, 0.60], [1.0, 0.46], [1.0, 0.28], [0.98, 0.14]],
-      cabin: [[0.03, 0.70], [0.12, 0.97], [0.48, 1.0], [0.68, 0.68]],
-      grille: 'slot', lights: 'popup', tail: 'bar', exhaust: 1, spoiler: 'none', vents: false,
+      style: 'saloon', length: 4.92, width: 1.88, height: 1.43, wheelArch: 0.40,
+      lower: [[0.00, 0.30], [0.01, 0.56], [0.04, 0.71], [0.15, 0.74], [0.25, 0.73], [0.70, 0.68], [0.87, 0.65], [0.96, 0.58], [0.995, 0.45], [1.0, 0.30], [0.98, 0.13]],
+      cabin: [[0.19, 0.73], [0.30, 0.98], [0.40, 1.0], [0.58, 0.98], [0.73, 0.70]],
+      grille: 'wide', lights: 'angular', tail: 'bar', exhaust: 4, spoiler: 'lip', vents: true,
     },
-    colors: [['High-Tech Two-Tone', 0xe9e8e4], ['Panda Black', 0x111112], ['Rally Red', 0xb51e1e], ['Sky Blue', 0x6fa4d8]],
-    wheelColor: 0xb9b9b9, caliper: 0x444444,
+    colors: [['Black Raven', 0x0c0c0e], ['Velocity Red', 0x9e1015], ['Electric Blue', 0x1f56c9], ['Rift Metallic', 0x4a1820], ['Crystal White', 0xe9e8e3], ['Satin Steel', 0x6d7075]],
+    wheelColor: 0x1a1a1c, caliper: 0xc0151a,
   },
 ];
 
-export function carById(id) { return CARS.find(c => c.id === id) || CARS[0]; }
+const RENAMED = { sprint: 'raven' }; // saved settings, records and ghosts from before a car was replaced
+export function carById(id) { id = RENAMED[id] || id; return CARS.find(c => c.id === id) || CARS[0]; }
 
 export function torqueAt(spec, rpm) {
   const t = spec.torque;

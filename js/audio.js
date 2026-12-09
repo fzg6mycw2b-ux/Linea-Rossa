@@ -228,8 +228,9 @@ class CarVoice {
     this.intake = sys.noiseSrc(); this.intakeF = c.createBiquadFilter(); this.intakeF.type = 'bandpass'; this.intakeF.Q.value = 1.2;
     this.intakeG = c.createGain(); this.intakeG.gain.value = 0;
     this.intake.connect(this.intakeF); this.intakeF.connect(this.intakeG); this.intakeG.connect(this.out); this.intake.start();
-    if (spec.turbo) {
-      this.turbo = c.createOscillator(); this.turbo.type = 'sine';
+    if (spec.turbo || spec.supercharger) {
+      this.turbo = c.createOscillator(); this.turbo.type = spec.supercharger ? 'triangle' : 'sine';
+      this.blower = !!spec.supercharger;
       this.turboG = c.createGain(); this.turboG.gain.value = 0;
       this.turbo.connect(this.turboG); this.turboG.connect(this.pan); this.turbo.start();
     }
@@ -283,9 +284,15 @@ class CarVoice {
     this.out.gain.setTargetAtTime(vol * (s.master ?? 1), t, tc);
     this.pan.pan.setTargetAtTime(clamp(s.pan || 0, -0.9, 0.9), t, 0.05);
     if (this.turbo) {
-      const b = clamp(s.boost, 0, 1);
-      this.turbo.frequency.setTargetAtTime(900 + b * r * 2600, t, 0.05);
-      this.turboG.gain.setTargetAtTime(b * b * r * (this.player ? 0.018 : 0.006) * (s.master ?? 1) * (this.player ? 1 : 0.85 / (1 + ((s.dist || 0) / 14) ** 1.6)), t, 0.05);
+      const far = (s.master ?? 1) * (this.player ? 1 : 0.85 / (1 + ((s.dist || 0) / 14) ** 1.6));
+      if (this.blower) { // supercharger: belt-driven, so its whine tracks the revs and swells with throttle
+        this.turbo.frequency.setTargetAtTime(500 + r * 3300, t, 0.03);
+        this.turboG.gain.setTargetAtTime((0.3 + 0.7 * L) * r * r * (this.player ? 0.014 : 0.005) * far, t, 0.05);
+      } else {
+        const b = clamp(s.boost, 0, 1);
+        this.turbo.frequency.setTargetAtTime(900 + b * r * 2600, t, 0.05);
+        this.turboG.gain.setTargetAtTime(b * b * r * (this.player ? 0.018 : 0.006) * far, t, 0.05);
+      }
     }
     if (this.player) {
       const v = s.speed;
