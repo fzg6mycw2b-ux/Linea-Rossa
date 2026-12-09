@@ -1395,10 +1395,20 @@ function menuFrame(dt) {
 // and keep listening until the context is really running.
 const unlockAudio = () => {
   if (!audio.init()) return;
+  const c = audio.ctx;
+  if (c.state !== 'running') { // the classic iOS nudge: resume, and push one silent sample through the output
+    try { const s = c.createBufferSource(); s.buffer = c.createBuffer(1, 1, 22050); s.connect(c.destination); s.start(0); } catch (e) { /* ok */ }
+  }
   if (phase === 'menu') { if (!menuVoice && showcase) menuVoice = audio.createVoice(showcase.spec, true); menuMusic(); }
-  if (audio.ctx.state === 'running') for (const ev of unlockEvents) removeEventListener(ev, unlockAudio, true);
+  syncSoundBtn();
+  if (c.state === 'running') for (const ev of unlockEvents) removeEventListener(ev, unlockAudio, true);
 };
+// "Tap for sound": a real button for the phone's audio rules, visible only while the audio is still locked
+const syncSoundBtn = () => { $('btn-sound').hidden = !!(audio.ctx && audio.ctx.state === 'running'); };
+$('btn-sound').onclick = () => { unlockAudio(); setTimeout(syncSoundBtn, 150); setTimeout(syncSoundBtn, 600); };
+setInterval(syncSoundBtn, 700);
 setInterval(() => { if ($('settings').classList.contains('show')) $('s-music-st').textContent = music.status(); }, 500);
 const unlockEvents = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'];
+syncSoundBtn();
 for (const ev of unlockEvents) addEventListener(ev, unlockAudio, true);
 }
