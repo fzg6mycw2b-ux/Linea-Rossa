@@ -16,8 +16,8 @@ export const TRACKS = [
       [-440, -500, 14], [-545, -360, 9], [-585, -200, 5], [-560, -70, 2],
     ],
     env: {
-      sky: { elevation: 6, azimuth: 200, turbidity: 6, rayleigh: 2.2, mie: 0.006, mieG: 0.86 },
-      sunColor: 0xffc58a, sunIntensity: 3.2, hemiSky: 0xb9c8e6, hemiGround: 0x5a4a32, hemiIntensity: 0.9,
+      sky: { elevation: 12, azimuth: 200, turbidity: 6, rayleigh: 2.2, mie: 0.006, mieG: 0.86 },
+      sunColor: 0xffc58a, sunIntensity: 5.4, hemiSky: 0xb9c8e6, hemiGround: 0x5a4a32, hemiIntensity: 1.52, envIntensity: 0.24,
       fog: 0xcdbfb4, fogDensity: 0.00027, exposure: 0.68, mtn: 0.16,
       look: { meadowA: 0x8a8448, meadowB: 0x6f7a3a, forestA: 0x3f5226, forestB: 0x5d6d35, rockA: 0xc2b496, rockB: 0x958669, snow: 0xffffff, treeLine: 700, snowLine: 99999 },
       cloud: { lit: 0xfff0dc, shade: 0x8a8fa8, cover: 0.50, hazeTop: 0.16, glare: 0.55, glareSize: 5200 },
@@ -40,7 +40,7 @@ export const TRACKS = [
     ],
     env: {
       sky: { elevation: 38, azimuth: 140, turbidity: 3, rayleigh: 1.2, mie: 0.004, mieG: 0.8 },
-      sunColor: 0xfff2e0, sunIntensity: 3.6, hemiSky: 0xbfd6ff, hemiGround: 0x3e4a2a, hemiIntensity: 1.0,
+      sunColor: 0xfff2e0, sunIntensity: 5.2, hemiSky: 0xbfd6ff, hemiGround: 0x3e4a2a, hemiIntensity: 1.45, envIntensity: 0.26,
       fog: 0xb9c9d9, fogDensity: 0.0003, exposure: 0.55, mtn: 0.32,
       look: { meadowA: 0x59762f, meadowB: 0x6d8a3a, forestA: 0x1c361d, forestB: 0x2b4a27, rockA: 0x8d877b, rockB: 0x686771, snow: 0xf4f7fb, treeLine: 300, snowLine: 480 },
       cloud: { lit: 0xffffff, shade: 0x8fa3c4, cover: 0.52, hazeTop: 0.14, glare: 0.22, glareSize: 3000 },

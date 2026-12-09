@@ -384,6 +384,128 @@ function runs(T, flag) {
   return out.map(([a, b]) => [((a % T.N) + T.N) % T.N, b - a]);
 }
 
+
+// ---------- gradient noise for landforms (value noise turns ridges into needles) ----------
+const PERM = (() => { const r = rng(1337), a = [...Array(256).keys()]; for (let i = 255; i > 0; i--) { const j = (r() * (i + 1)) | 0; [a[i], a[j]] = [a[j], a[i]]; } return Uint8Array.from([...a, ...a]); })();
+function perlin2(x, y) { // about -0.7..0.7
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi, X = xi & 255, Y = yi & 255;
+  const g = (h, dx, dy) => { const k = h & 7; const u = k < 4 ? dx : dy, v = k < 4 ? dy : dx; return ((k & 1) ? -u : u) + ((k & 2) ? -2 * v : 2 * v) * 0.5; };
+  const fu = xf * xf * xf * (xf * (xf * 6 - 15) + 10), fv = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+  const aa = PERM[PERM[X] + Y], ab = PERM[PERM[X] + Y + 1], ba = PERM[PERM[X + 1] + Y], bb = PERM[PERM[X + 1] + Y + 1];
+  const x1 = g(aa, xf, yf) + (g(ba, xf - 1, yf) - g(aa, xf, yf)) * fu, x2 = g(ab, xf, yf - 1) + (g(bb, xf - 1, yf - 1) - g(ab, xf, yf - 1)) * fu;
+  return (x1 + (x2 - x1) * fv) * 0.7;
+}
+// Musgrave ridged multifractal: sharp crests, each octave weighted by the one above so valleys stay smooth
+function ridgedMF(x, y, oct = 6) {
+  let sum = 0, f = 1, amp = 0.5, w = 1;
+  for (let o = 0; o < oct; o++) {
+    let n = 1 - Math.abs(perlin2(x * f + o * 17.3, y * f - o * 9.1) * 1.43); n *= n; n *= w;
+    w = Math.min(1, Math.max(0, n * 1.6));
+    sum += n * amp; f *= 2.05; amp *= 0.5;
+  }
+  return sum;
+}
+
+
+// ---------- baked long sun shadows (the day-time counterpart of the city's light map) ----------
+// The real shadow map only covers ~70 m round the car. Beyond it, hills and trees threw no shadow at all, which is
+// most of what made the day tracks look flat. Two top-down maps are baked once per track: terrain visibility of the
+// sun (a horizon march over the height field) and tree / house shadows drawn as their projected silhouettes. Ground,
+// road, kerbs, grass and trees multiply their sunlight by them; near the car the real shadow map takes over.
+const SB_GLSL = `
+uniform sampler2D tSBTerr, tSBObj; uniform vec4 uSB; uniform vec3 uSBFocus;
+float sunBake(vec3 wp, float objW) {
+  vec2 u = (wp.xz - uSB.xy) * uSB.z;
+  if (u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0) return 1.0;
+  float t = texture2D(tSBTerr, u).r;
+  float o = texture2D(tSBObj, u).r;
+  return t * mix(1.0, o, smoothstep(44.0, 60.0, length(wp.xz - uSBFocus.xz)) * objW);
+}`;
+const SB_SHADOW = 'directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowIntensity, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
+const SB_LFB = (objects) => {
+  const src = THREE.ShaderChunk.lights_fragment_begin;
+  const out = src
+    .replace('#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )', `float sbVis = sunBake(transpose(mat3(viewMatrix)) * (-vViewPosition) + cameraPosition, ${objects ? '1.0' : '0.0'});\n#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )`)
+    .replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= sbVis;')
+    // where both see a shadow, keep the darker one (not both multiplied)
+    .replace(SB_SHADOW, SB_SHADOW.replace('directLight.color *= ', '{ float sh_ = ').replace(' : 1.0;', ' : 1.0; directLight.color *= min( sh_, sbVis ) / max( sbVis, 0.001 ); }'));
+  if (out.split('sbVis').length !== 5) console.warn('sun bake: lights chunk changed, baked shadows only partly applied');
+  return out;
+};
+function addSunBake(mat, SB, objects = true) {
+  const prev = mat.onBeforeCompile, own = Object.prototype.hasOwnProperty.call(mat, 'customProgramCacheKey') ? mat.customProgramCacheKey : null;
+  const prevSrc = prev ? prev.toString() : '';
+  mat.onBeforeCompile = function (sh, r) {
+    if (prev) prev.call(this, sh, r);
+    Object.assign(sh.uniforms, SB);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + SB_GLSL).replace('#include <lights_fragment_begin>', SB_LFB(objects));
+  };
+  mat.customProgramCacheKey = () => (own ? own.call(mat) : prevSrc) + '|sb' + (objects ? 1 : 0);
+  return mat;
+}
+function bakeSunShadows(SB, G, env, sunDir, casters, hi) {
+  const hl = Math.hypot(sunDir.x, sunDir.z), dx = sunDir.x / hl, dz = sunDir.z / hl, tanE = sunDir.y / hl;
+  const x0 = G.x0, z0 = G.z0, size = G.size;
+  // terrain: march toward the sun over the height field (hills() past the edge, so ranges outside still cast)
+  const N = 512, px = size / N, data = new Uint8Array(N * N);
+  // past the height field's edge the march only needs coarse ground: cache hills() on a 20 m grid (one call per cell, not per step)
+  const PAD = 1320, CS = 20, CN = Math.ceil((size + 2 * PAD) / CS) + 1, cx0 = x0 - PAD, cz0 = z0 - PAD, far = new Float32Array(CN * CN).fill(NaN);
+  const farH = (i, j) => { const k = j * CN + i; let v = far[k]; if (v !== v) v = far[k] = hills(env, cx0 + i * CS, cz0 + j * CS); return v; };
+  const hAt = (x, z) => {
+    if (x > x0 && z > z0 && x < x0 + size && z < z0 + size) return sampleH(G, x, z);
+    const fx = Math.min(CN - 1.001, Math.max(0, (x - cx0) / CS)), fz = Math.min(CN - 1.001, Math.max(0, (z - cz0) / CS)), i = fx | 0, j = fz | 0, u = fx - i, v = fz - j;
+    return (farH(i, j) * (1 - u) + farH(i + 1, j) * u) * (1 - v) + (farH(i, j + 1) * (1 - u) + farH(i + 1, j + 1) * u) * v;
+  };
+  // Horizon sweep: walk lines running away from the sun, keeping the upper convex hull of the ground profile seen so far.
+  // After a point joins the hull, the hull vertex before it is exactly where its sun horizon lies, so each line costs
+  // O(samples) instead of a ray march per texel. Lines are laid on a grid turned to the sun, then read back per texel.
+  const ax = -dx, az = -dz, qx = -az, qz = ax, gx = x0 + size / 2, gz = z0 + size / 2;
+  const R = size / 2 * (Math.abs(ax) + Math.abs(az)), L = Math.ceil(2 * R / px) + 2, K = Math.ceil((2 * R + PAD) / px) + 2;
+  const S = new Float32Array(L * K), hs = new Float32Array(K), hh = new Float32Array(K); // hull: along-distance, height
+  for (let l = 0; l < L; l++) {
+    const pq = -R + l * px; let n = 0;
+    for (let k = 0; k < K; k++) {
+      const al = -R - PAD + k * px, x = gx + ax * al + qx * pq, z = gz + az * al + qz * pq, h = hAt(x, z);
+      while (n >= 2 && (hh[n - 1] - hh[n - 2]) * (al - hs[n - 2]) <= (h - hh[n - 2]) * (hs[n - 1] - hs[n - 2])) n--;
+      S[l * K + k] = n ? (hh[n - 1] - h) / (al - hs[n - 1]) : -1;
+      hs[n] = al; hh[n] = h; n++;
+    }
+  }
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const wx = x0 + (c + 0.5) * px - gx, wz = z0 + (r + 0.5) * px - gz;
+    const fl = (wx * qx + wz * qz + R) / px, fk = (wx * ax + wz * az + R + PAD) / px, l = Math.min(L - 2, fl | 0), k = Math.min(K - 2, fk | 0), u = fl - l, v = fk - k;
+    const mx = (S[l * K + k] * (1 - v) + S[l * K + k + 1] * v) * (1 - u) + (S[(l + 1) * K + k] * (1 - v) + S[(l + 1) * K + k + 1] * v) * u;
+    data[r * N + c] = Math.round(255 * Math.max(0, Math.min(1, (tanE - mx - 0.01) / 0.045 + 0.5)));
+  }
+  const terr = new THREE.DataTexture(data, N, N, THREE.RedFormat, THREE.UnsignedByteType);
+  terr.magFilter = terr.minFilter = THREE.LinearFilter; terr.unpackAlignment = 1; terr.needsUpdate = true;
+  // trees and houses: each casts its silhouette stretched away from the sun
+  const M = hi ? 2048 : 1024, k = M / size, ox = -dx / tanE, oz = -dz / tanE;
+  const objTex = canvasTex(M, M, (g) => {
+    g.fillStyle = '#fff'; g.fillRect(0, 0, M, M);
+    g.fillStyle = g.strokeStyle = '#000'; g.lineCap = 'round';
+    const X = (x) => (x - x0) * k, Z = (z) => (z - z0) * k;
+    for (const tr of casters.trees) {
+      const ty = casters.types[tr.ti], s = tr.s;
+      g.globalAlpha = 0.78; g.lineWidth = Math.max(1, ty.R * 2 * s * k);
+      g.beginPath(); g.moveTo(X(tr.x + ox * ty.hb * s), Z(tr.z + oz * ty.hb * s)); g.lineTo(X(tr.x + ox * ty.ht * s), Z(tr.z + oz * ty.ht * s)); g.stroke();
+      if (ty.hb > 1.5) { g.globalAlpha = 0.6; g.lineWidth = Math.max(0.6, 0.45 * s * k); g.beginPath(); g.moveTo(X(tr.x), Z(tr.z)); g.lineTo(X(tr.x + ox * ty.hb * s), Z(tr.z + oz * ty.hb * s)); g.stroke(); }
+    }
+    g.globalAlpha = 0.92;
+    for (const v of casters.villas) {
+      const c = Math.cos(v.rot), sn = Math.sin(v.rot), hw = v.w / 2, hd = v.d / 2;
+      const base = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([a, b]) => [v.x + a * c + b * sn, v.z - a * sn + b * c]);
+      const top = base.map(([x, z]) => [x + ox * v.ht, z + oz * v.ht]);
+      const quad = (q) => { g.beginPath(); q.forEach(([x, z], i) => (i ? g.lineTo(X(x), Z(z)) : g.moveTo(X(x), Z(z)))); g.closePath(); g.fill(); };
+      quad(top); for (let e = 0; e < 4; e++) quad([base[e], base[(e + 1) % 4], top[(e + 1) % 4], top[e]]);
+    }
+  }, { repeat: false, srgb: false });
+  objTex.flipY = false; objTex.needsUpdate = true;
+  SB.tSBTerr.value = terr; SB.tSBObj.value = objTex;
+  SB.uSB.value.set(x0, z0, 1 / size, 1);
+  return [terr, objTex];
+}
+
 // ---------- the world ----------
 export function buildWorld(renderer, scene, T, G, quality) {
   const env = T.def.env;
@@ -406,16 +528,20 @@ export function buildWorld(renderer, scene, T, G, quality) {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   const sky2 = new Sky(); sky2.scale.setScalar(1000);
+  // fill light only: the sun disc inside an environment map is a second, shadowless sun that lights every shadow
+  // (threejs-lighting-and-gi). The real sun is the directional light.
+  sky2.material.fragmentShader = sky2.material.fragmentShader.replace('vSunE * 19000.0', 'vSunE * 0.0');
   for (const k in su) if (sky2.material.uniforms[k]) sky2.material.uniforms[k].value = su[k].value.clone ? su[k].value.clone() : su[k].value;
   envScene.add(sky2);
   const groundDisk = new THREE.Mesh(new THREE.CircleGeometry(900, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(env.grass[0]).multiplyScalar(0.5) }));
   groundDisk.position.y = -20; envScene.add(groundDisk);
   const envRT = pmrem.fromScene(envScene, 0.02, 1, 5000);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.62;
+  scene.environmentIntensity = env.envIntensity ?? 0.62; // sky fill, set per track to a clear-sky sun:sky ratio (threejs-lighting-and-gi sun-sky.mjs)
   disposables.push(envRT, pmrem);
 
   const noiseT = fbmNoiseTex(256, 7);
+  const SB = { tSBTerr: { value: null }, tSBObj: { value: null }, uSB: { value: new THREE.Vector4(0, 0, 0, 0) }, uSBFocus: { value: new THREE.Vector3() } };
   scene.fog = new THREE.FogExp2(env.fog, env.fogDensity);
   renderer.toneMappingExposure = env.exposure;
 
@@ -468,7 +594,7 @@ export function buildWorld(renderer, scene, T, G, quality) {
     if (env.trees === 'alpine' && h > 260) tmp.lerp(new THREE.Color(0xf4f6f8), Math.min(1, (h - 260) / 40));
     tcol[i * 3] = tmp.r; tcol[i * 3 + 1] = tmp.g; tcol[i * 3 + 2] = tmp.b;
   }
-  const terrainMat = patchTerrain(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 }), noiseT, env, 0, hi);
+  const terrainMat = addSunBake(patchTerrain(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0 }), noiseT, env, 0, hi), SB);
   // Tiled terrain with two detail levels (full grid near the player, every second vertex further away). All tiles share
   // one set of vertex data; only the index lists differ. Short skirts along tile borders hide any crack between levels.
   const tiles = [];
@@ -512,31 +638,46 @@ export function buildWorld(renderer, scene, T, G, quality) {
     }
   }
 
-  // far terrain + mountains to the horizon
+  // far terrain + mountains to the horizon. A ring mesh around the map: vertices spaced in proportion to their
+  // distance (about the same size on screen near and far), so ridgelines 1.5-5 km out get 3x the old detail.
+  // Shape: ridged multifractal on gradient noise, domain-warped, inside slowly varying massifs (threejs-terrain-and-
+  // landscapes: real ranges with ridges, saddles and valleys instead of needle cones on a coarse grid).
   {
-    const S = 14000, R = 210, step = S / R, W2 = R + 1;
-    const p = new Float32Array(W2 * W2 * 3);
-    const cx = G.x0 + G.size / 2, cz = G.z0 + G.size / 2;
+    const cx = G.x0 + G.size / 2, cz = G.z0 + G.size / 2, half = G.size / 2;
+    const r0 = half - 25, r1 = 11000, SEG = 720, KR = 0.0155;
+    const RINGS = Math.ceil(Math.log(r1 / r0) / KR) + 1;
+    const p = new Float32Array(SEG * RINGS * 3);
     const sm = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
-    for (let r = 0; r < W2; r++) for (let c = 0; c < W2; c++) {
-      const i = r * W2 + c, x = cx - S / 2 + c * step, z = cz - S / 2 + r * step;
-      const inside = Math.abs(x - cx) < G.size / 2 - 10 && Math.abs(z - cz) < G.size / 2 - 10;
-      const dEdge = Math.max(Math.abs(x - cx), Math.abs(z - cz)) - G.size / 2;
-      const ramp = Math.max(0, Math.min(1, dEdge / 1800));
-      let h = hills(env, x, z) * (1 + 0.8 * ramp);
-      // ridged crags on the mountain ring (only away from the playable area, so near terrain stays untouched)
-      const rr = Math.hypot(x, z + 350);
-      const landF = env.coast ? Math.max(0, Math.min(1, (env.coast.z - z) / 600)) : 1;
-      const rm = sm(1500, 4800, rr) * sm(0, 500, dEdge) * landF;
-      if (rm > 0) {
-        const rd = 1 - Math.abs(fbm(x / 650 + 3.1, z / 650 - 7.7, 4) * 2 - 1);
-        const rd2 = 1 - Math.abs(fbm(x / 210 - 1.3, z / 210 + 5.5, 3) * 2 - 1);
-        h += rm * ((rd * rd - 0.35) * 520 + rd2 * rd * 90) * (env.mtn ?? 0.3) * 2.2;
+    const mtnH = 3200 * (env.mtn ?? 0.3);
+    for (let k = 0; k < RINGS; k++) {
+      const r = r0 * Math.exp(k * KR);
+      for (let s = 0; s < SEG; s++) {
+        const a = s / SEG * Math.PI * 2, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r, i = k * SEG + s;
+        const inside = Math.abs(x - cx) < half - 10 && Math.abs(z - cz) < half - 10;
+        const dEdge = Math.max(Math.abs(x - cx), Math.abs(z - cz)) - half;
+        const ramp = Math.max(0, Math.min(1, dEdge / 1800));
+        const base = hills(env, x, z);
+        let h = base * (1 + 0.8 * ramp);
+        const rr = Math.hypot(x, z + 350);
+        const landF = env.coast ? Math.max(0, Math.min(1, (env.coast.z - z) / 600)) : 1;
+        const rm = sm(1300, 3600, rr) * sm(0, 500, dEdge) * landF;
+        if (rm > 0) {
+          // the old straight cone of hills() gives way to real ranges
+          const cone = rr > 900 ? (rr - 900) * (env.mtn ?? 0.3) * fbm(x / 500, z / 500, 3) * landF : 0;
+          const wx = x + perlin2(x / 1700 + 3.3, z / 1700 - 1.1) * 650, wz = z + perlin2(x / 1700 - 7.4, z / 1700 + 2.9) * 650;
+          const massif = 0.35 + 0.65 * sm(-0.25, 0.45, perlin2(wx / 3600 + 0.7, wz / 3600 - 5.1));
+          const ridge = ridgedMF(wx / 1500, wz / 1500, 7);
+          const foot = sm(1300, 5200, rr) * 0.22;
+          h += rm * (mtnH * (massif * Math.pow(ridge, 1.35) + foot) - cone * 0.85);
+        }
+        p[i * 3] = x; p[i * 3 + 1] = h - (inside ? 40 : 0); p[i * 3 + 2] = z;
       }
-      p[i * 3] = x; p[i * 3 + 1] = h - (inside ? 40 : 0); p[i * 3 + 2] = z;
     }
     const idx = [];
-    for (let r = 0; r < R; r++) for (let c = 0; c < R; c++) { const a = r * W2 + c, b = a + 1, d = a + W2, e = d + 1; idx.push(a, d, b, d, e, b); }
+    for (let k = 0; k < RINGS - 1; k++) for (let s = 0; s < SEG; s++) {
+      const a = k * SEG + s, b = k * SEG + (s + 1) % SEG, d = a + SEG, e = b + SEG;
+      idx.push(a, b, d, d, b, e);
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(p, 3));
     g.setIndex(idx); g.computeVertexNormals();
@@ -594,11 +735,13 @@ export function buildWorld(renderer, scene, T, G, quality) {
   const half = T.half;
   const asphalt = asphaltTex(); asphalt.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const roadMat = new THREE.MeshStandardMaterial({ map: asphalt, bumpMap: asphalt, bumpScale: 1.6, roughness: 0.82, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+  addSunBake(roadMat, SB);
   const road = new THREE.Mesh(ribbon(T, () => -half, () => half, i => T.py[i], 16), roadMat);
   road.receiveShadow = true; group.add(road);
 
   const gc = new THREE.Color(env.grass[0]).lerp(new THREE.Color(0x8aa04a), 0.35), gr = new THREE.Color(0xc9b48a);
   const runMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: noiseTex(0.85, 0.5, 128, 9), roughness: 0.97, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+  addSunBake(runMat, SB);
   for (const side of [-1, 1]) {
     // lateral offsets always run left to right, so the strip faces up on both sides (reversed, the left one faced down and was culled)
     const geo = ribbon(T,
@@ -610,6 +753,7 @@ export function buildWorld(renderer, scene, T, G, quality) {
   // curbs
   const ctex = curbTex();
   const curbMat = new THREE.MeshStandardMaterial({ map: ctex, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 });
+  addSunBake(curbMat, SB);
   const curbGeos = [];
   for (const [from, len] of runs(T, i => T.curb[i])) {
     for (const side of [-1, 1]) {
@@ -855,8 +999,9 @@ export function buildWorld(renderer, scene, T, G, quality) {
     buildCrowd(group, peopleList, crowdU, addCull);
 
   // ---- trees & buildings ----
-  const trees = scatterScenery(group, T, G, env, hi, noiseT);
-  const grass = scatterGrass(group, T, G, env, hi, noiseT);
+  const trees = scatterScenery(group, T, G, env, hi, noiseT, SB);
+  const grass = scatterGrass(group, T, G, env, hi, noiseT, SB);
+  disposables.push(...bakeSunShadows(SB, G, env, sunDir, trees.casters, hi));
 
   // ---- sky dome: clouds + haze + sun glare ----
   const dome = skyDome(env, sunDir, noiseT);
@@ -868,11 +1013,12 @@ export function buildWorld(renderer, scene, T, G, quality) {
 
   let t = 0;
   const world = {
-    group, sun, sunDir, lampMats, seaMat,
+    group, sun, sunDir, lampMats, seaMat, sb: SB,
     update(dt, focus) {
       t += dt; dome.material.uniforms.uTime.value = t;
       sun.position.copy(focus).addScaledVector(sunDir, 250);
       sun.target.position.copy(focus);
+      SB.uSBFocus.value.copy(focus);
       if (seaU) seaU.uTime.value = t;
       grass.update(dt, t, focus);
       for (const c of cull) c.im.visible = Math.hypot(c.x - focus.x, c.z - focus.z) - c.r < c.lim;
@@ -904,7 +1050,7 @@ export function gridSlot(T, k) {
   return { i, x: T.px[i] + T.nx[i] * lat, y: T.py[i], z: T.pz[i] + T.nz[i] * lat, heading: Math.atan2(T.tx[i], T.tz[i]), tx: T.tx[i], tz: T.tz[i] };
 }
 
-function scatterScenery(group, T, G, env, hi, noiseT) {
+function scatterScenery(group, T, G, env, hi, noiseT, SB) {
   const out = { chunks: [] }; const uniTrees = { uTime: { value: 0 } }; out.uni = uniTrees;
   const r = rng(env.trees === 'alpine' ? 99 : 42);
   const types = env.trees === 'alpine' ? alpineTrees() : rivieraTrees();
@@ -931,7 +1077,16 @@ function scatterScenery(group, T, G, env, hi, noiseT) {
     let pick = r() * wsum, ti = 0; for (; ti < types.length - 1; ti++) { pick -= types[ti].w; if (pick < 0) break; }
     lists[ti].push([x, h, z, 0.75 + r() * 0.6, r() * Math.PI * 2]);
   }
-  const foliageMat = patchFoliage(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), noiseT, uniTrees);
+  const foliageMat = addSunBake(patchFoliage(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), noiseT, uniTrees), SB, false);
+  // what each tree type throws on the ground: canopy from hb to ht (metres at scale 1), radius R
+  out.casters = { trees: [], villas: [], types: types.map(t => {
+    const pa = t.geo.attributes.position; let top = 0, Rm = 0; const sl = new Float32Array(64);
+    t.geo.computeBoundingBox(); top = t.geo.boundingBox.max.y;
+    for (let i = 0; i < pa.count; i++) { const y = pa.getY(i), rr = Math.hypot(pa.getX(i), pa.getZ(i)), b = Math.min(63, Math.max(0, Math.floor(y / top * 64))); if (rr > sl[b]) sl[b] = rr; if (rr > Rm) Rm = rr; }
+    let hb = 0; for (let b = 0; b < 64; b++) if (sl[b] > Rm * 0.4) { hb = b / 64 * top; break; }
+    return { hb, ht: top * 0.92, R: Rm * 0.8 };
+  }) };
+  lists.forEach((L, ti) => L.forEach(([x, , z, s]) => out.casters.trees.push({ x, z, s, ti })));
   const CELL = 420;
   types.forEach((t, k) => {
     const L = lists[k]; if (!L.length) return;
@@ -969,6 +1124,7 @@ function scatterScenery(group, T, G, env, hi, noiseT) {
     const body = new THREE.BoxGeometry(w, ht, d); body.translate(0, ht / 2, 0);
     const roof = new THREE.ConeGeometry(Math.hypot(w, d) / 2 * 1.05, env.trees === 'alpine' ? 4.5 : 2.6, 4); roof.rotateY(Math.PI / 4); roof.scale(w / Math.hypot(w, d) * 1.414, 1, d / Math.hypot(w, d) * 1.414); roof.translate(0, ht + (env.trees === 'alpine' ? 2.25 : 1.3), 0);
     for (const g of [body, roof]) { g.rotateY(rot); g.translate(x, h - 0.5, z); }
+    out.casters.villas.push({ x, z, w, d, ht: ht + (env.trees === 'alpine' ? 3 : 1.6), rot });
     vparts.push({ geo: body, color: wallCol, jitter: 0.05 }, { geo: roof, color: roofCol, jitter: 0.1 });
     // windows: dark strips
     const win = new THREE.BoxGeometry(w * 0.8, ht * 0.25, d + 0.1); win.translate(0, ht * 0.55, 0); win.rotateY(rot); win.translate(x, h - 0.5, z);
@@ -976,7 +1132,7 @@ function scatterScenery(group, T, G, env, hi, noiseT) {
     placed++;
   }
   if (vparts.length) {
-    const m = new THREE.Mesh(mergeColored(vparts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
+    const m = new THREE.Mesh(mergeColored(vparts), addSunBake(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), SB, false));
     m.castShadow = true; m.receiveShadow = true; group.add(m);
   }
   return out;
@@ -1006,7 +1162,7 @@ function grassTex() {
   return t;
 }
 
-function scatterGrass(group, T, G, env, hi, noiseT) {
+function scatterGrass(group, T, G, env, hi, noiseT, SB) {
   const tex = grassTex();
   const mk = () => {
     const pos = [], uv = [], nor = [], idx = [];
@@ -1036,6 +1192,7 @@ function scatterGrass(group, T, G, env, hi, noiseT) {
           if (dd > uFar * (0.72 + 0.28 * hs)) discard; }
         #include <alphatest_fragment>`);
   };
+  addSunBake(mat, SB);
   const r = rng(env.trees === 'alpine' ? 77 : 55);
   const gA = new THREE.Color(env.grass[0]), gB = new THREE.Color(env.grass[1]), gC = new THREE.Color(env.look.meadowA);
   const chunkLen = Math.max(8, Math.round(110 / T.ds));
