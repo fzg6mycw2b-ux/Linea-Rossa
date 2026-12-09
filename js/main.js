@@ -308,7 +308,7 @@ function buildShowcase() {
   }
 }
 let menuVoice = null, menuRev = 0, menuRpm = 0, orbitA = 2.4;
-const menuQ = {};
+const menuQ = {}, camQ = {};
 
 // ---------------- session ----------------
 function clearSession() {
@@ -608,7 +608,7 @@ function ghostDelta() {
 }
 
 // ---------------- camera ----------------
-const camState = { pos: new THREE.Vector3(), yaw: 0, init: false, shake: 0, trauma: 0, st: 0, fov: 60, look: new THREE.Vector3() };
+const camState = { pos: new THREE.Vector3(), yaw: 0, roadW: 0, init: false, shake: 0, trauma: 0, st: 0, fov: 60, look: new THREE.Vector3() };
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
 function addTrauma(a) { camState.trauma = Math.min(1, camState.trauma + a); }
 function dist2Cam(c) { const dx = c.veh.x - camera.position.x, dz = c.veh.z - camera.position.z; return dx * dx + dz * dz; }
@@ -639,6 +639,18 @@ function updateCamera(dt, c) {
   if (S.cam <= 1) {
     const velYaw = spd > 4 && v.vLong > 0 ? Math.atan2(v.vx, v.vz) : v.heading;
     let target = lerpAngle(v.heading, velYaw, 0.5);
+    // street circuit: lean the view toward where the road goes (a point 20-45 m down it), so a sideways drift never turns
+    // the view away from the corner exit. Straight road: no change. Other tracks keep the plain chase view.
+    if (cur.def.env.city && spd > 6 && v.vLong > 0) {
+      const T = cur.T, q = query(T, v.x, v.z, c.camHint ?? -1, camQ);
+      c.camHint = q.i;
+      if (Math.abs(q.lat) < T.half + 3) {
+        const j = (q.i + Math.round(clamp(14 + spd * 0.75, 20, 45) / T.ds)) % T.N;
+        const roadYaw = Math.atan2(T.px[j] - v.x, T.pz[j] - v.z);
+        camState.roadW += (0.4 - camState.roadW) * (1 - Math.exp(-dt * 2));       // fade the lean in, so it never snaps
+        target = lerpAngle(target, roadYaw, camState.roadW);
+      }
+    } else camState.roadW *= Math.exp(-dt * 3);
     if (!camState.init) { camState.yaw = target; }
     camState.yaw = lerpAngle(camState.yaw, target, 1 - Math.exp(-dt * 5.5));
     const far = S.cam === 1;

@@ -192,9 +192,32 @@ export function buildTrack(def, spacing = 2) {
     }
   }
   const T = { def, N, ds, total: N * ds, px, py, pz, tx, tz, nx, nz, k: ks, slope, half, wallL, wallR, curb, curbW: 1.3, gravelL, gravelR };
+  T.corners = findCorners(ks, N, ds);
   buildGrid(T);
   T.startIdx = def.start ? nearestIndex(T, def.start[0], def.start[1]) : 0;
   return T;
+}
+
+// Corners as the driver sees them: runs of curvature tighter than a 80 m radius, one direction, small gaps merged,
+// anything under 18 m dropped. dir +1 = right-hander. i0..i1 = the corner's samples, iApex = its tightest point.
+function findCorners(k, N, ds) {
+  const KT = 1 / 80, MERGE = Math.round(14 / ds), MINLEN = Math.round(18 / ds);
+  let s0 = 0; while (s0 < N && Math.abs(k[s0]) > KT) s0++;
+  if (s0 === N) return [];                                   // no straight to start from
+  const runs = []; let cur = null;
+  for (let n = 1; n <= N; n++) {
+    const kk = k[(s0 + n) % N];
+    if (Math.abs(kk) <= KT) continue;
+    const dir = kk > 0 ? 1 : -1;
+    if (cur && cur.dir === dir && n - cur.n1 <= MERGE) cur.n1 = n;
+    else { if (cur) runs.push(cur); cur = { dir, n0: n, n1: n }; }
+  }
+  if (cur) runs.push(cur);
+  return runs.filter(r => r.n1 - r.n0 + 1 >= MINLEN).map(r => {
+    let apex = r.n0, rmin = 1e9;
+    for (let n = r.n0; n <= r.n1; n++) { const a = Math.abs(k[(s0 + n) % N]); if (a > 0 && 1 / a < rmin) { rmin = 1 / a; apex = n; } }
+    return { dir: r.dir, i0: (s0 + r.n0) % N, i1: (s0 + r.n1) % N, iApex: (s0 + apex) % N, len: (r.n1 - r.n0 + 1) * ds, r: rmin };
+  });
 }
 
 // spatial hash over samples for fast nearest queries

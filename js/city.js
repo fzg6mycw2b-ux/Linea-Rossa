@@ -171,6 +171,18 @@ function signAtlas() {
   return { tex, cells };
 }
 
+// corner board: white chevrons and border on near-black (tinted per board by vertex colour, so one texture serves all
+// severities). The arrow points along +u.
+function chevronTex() {
+  return canvasTex(512, 256, (g, w, h) => {
+    g.fillStyle = '#04050a'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#fff'; g.lineWidth = 12; g.lineJoin = 'round';
+    g.beginPath(); g.roundRect(14, 14, w - 28, h - 28, 22); g.stroke();
+    g.lineWidth = 36; g.lineJoin = 'miter'; g.lineCap = 'butt'; g.miterLimit = 6;
+    for (const x0 of [92, 206, 320]) { g.beginPath(); g.moveTo(x0, 56); g.lineTo(x0 + 78, h / 2); g.lineTo(x0, h - 56); g.stroke(); }
+  }, { repeat: false, aniso: 8 });
+}
+
 // ---------- the night city ----------
 export function buildCity(renderer, scene, T, G, quality) {
   const env = T.def.env;
@@ -325,10 +337,18 @@ export function buildCity(renderer, scene, T, G, quality) {
   roadMat.onBeforeCompile = ((prev) => (sh, r) => {
     prev(sh, r);
     // dashed centre line (3 m dash, 5 m gap) painted in the shader
+    // plus a neon line along each road edge (0.3 m wide, 0.3 m in from the kerb) and a little self-light on the dashes, so
+    // the road reads as a lit ribbon against the dark run-off (leading lines: the eye follows them round the corner)
     sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+      float roadDash = 0.0, roadEdge = 0.0;
       { float cu = abs(vMapUv.x - 0.5); float dash = step(fract(vMapUv.y * 2.0), 0.375);
         float aa = fwidth(vMapUv.x) * 1.2; float ln = (1.0 - smoothstep(0.0045 - aa, 0.0045 + aa, cu)) * dash;
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.84, 0.78), ln * 0.85); }`);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.84, 0.78), ln * 0.85); roadDash = ln;
+        float ew = 0.4 / ${(half * 2).toFixed(2)}, ec = 0.5 - 0.5 / ${(half * 2).toFixed(2)}, ea = fwidth(vMapUv.x) * 1.4;
+        float ed = smoothstep(ec - ew * 0.5 - ea, ec - ew * 0.5 + ea, cu) * (1.0 - smoothstep(ec + ew * 0.5 - ea, ec + ew * 0.5 + ea, cu));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.55, 0.62), ed * 0.85); roadEdge = ed; }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      totalEmissiveRadiance += vec3(0.86, 0.84, 0.78) * roadDash * 0.6 + vec3(0.3, 0.85, 1.0) * roadEdge * mix(0.12, 1.9, smoothstep(9.0, 55.0, vFogDepth));`);
   })(roadMat.onBeforeCompile);
   const road = new THREE.Mesh(ribbon(T, () => -half, () => half, i => T.py[i], 16), roadMat);
   road.receiveShadow = true; group.add(road);
@@ -415,6 +435,45 @@ export function buildCity(renderer, scene, T, G, quality) {
       const pts = [];
       for (let i = 0; i <= N; i += 2) { const j = i % N, l = side * (wallAt(j, side) - 0.3); pts.push([T.px[j] + T.nx[j] * l, T.pz[j] + T.nz[j] * l, stripCol(j)]); }
       lines.push(pts);
+    }
+  }
+  // corner boards: glowing chevrons on the outside wall of every corner, pointing the way the road turns. They start a
+  // little before the turn-in so you see the corner coming, and tighter corners are denser and hotter in colour.
+  {
+    const pos = [], uv = [], col = [], idx = [];
+    const BW = 3.3, BH = 1.85, Y0 = 1.25, TILT = 0.3;
+    const board = (i, side, c) => {
+      const tx = T.tx[i], tz = T.tz[i], mx = -side * T.nx[i], mz = -side * T.nz[i];       // m = from the wall toward the road
+      const ax = Math.cos(TILT) * tx + Math.sin(TILT) * mx, az = Math.cos(TILT) * tz + Math.sin(TILT) * mz; // board axis, turned toward oncoming cars
+      const lat = side * (wallAt(i, side) + 0.38);
+      const cx = T.px[i] + T.nx[i] * lat, cz = T.pz[i] + T.nz[i] * lat, y = T.py[i];
+      const o = pos.length / 3;
+      for (const [e, v] of [[-1, 0], [1, 0], [1, 1], [-1, 1]]) {
+        pos.push(cx + ax * e * BW / 2, y + Y0 + v * BH, cz + az * e * BW / 2);
+        uv.push((e * -side + 1) / 2, v);                                                  // arrow runs forward along the track as seen from the road
+        col.push(c.r, c.g, c.b);
+      }
+      idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    };
+    for (const cn of T.corners) {
+      const side = cn.dir > 0 ? -1 : 1;                                                   // outside of a right-hander is the left wall
+      const c = new THREE.Color(cn.r < 24 ? 0xff2a3a : cn.r < 33 ? 0xff7a1a : 0xffb81f).multiplyScalar(2.6);
+      const step = Math.max(4, Math.round((cn.r < 24 ? 10 : cn.r < 33 ? 12 : 14) / T.ds));
+      const n = ((cn.i1 - cn.i0 + N) % N) + 1, lead = Math.round(10 / T.ds);
+      for (let k = -lead; k < n; k += step) board((cn.i0 + k + N) % N, side, c);
+    }
+    if (pos.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
+      const ct = chevronTex(); disposables.push(ct);
+      const bm = new THREE.MeshBasicMaterial({ map: ct, vertexColors: true, side: THREE.DoubleSide });
+      // a board right beside the camera would bloom out half the screen: fade it down inside ~14 m (vFogDepth = view distance)
+      bm.onBeforeCompile = sh => { sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+        diffuseColor.rgb *= mix(0.12, 1.0, smoothstep(5.0, 15.0, vFogDepth));`); };
+      bm.customProgramCacheKey = () => 'cornerboard';
+      const m = new THREE.Mesh(g, bm);
+      m.frustumCulled = false; group.add(m);
     }
   }
   // pavements behind the walls (raised 15 cm), with their kerb face
