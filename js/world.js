@@ -600,8 +600,9 @@ export function buildWorld(renderer, scene, T, G, quality) {
   const gc = new THREE.Color(env.grass[0]).lerp(new THREE.Color(0x8aa04a), 0.35), gr = new THREE.Color(0xc9b48a);
   const runMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: noiseTex(0.85, 0.5, 128, 9), roughness: 0.97, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   for (const side of [-1, 1]) {
+    // lateral offsets always run left to right, so the strip faces up on both sides (reversed, the left one faced down and was culled)
     const geo = ribbon(T,
-      i => side * half, i => side * ((side < 0 ? T.wallL[i] : T.wallR[i]) + 2.5),
+      i => side < 0 ? -(T.wallL[i] + 2.5) : half, i => side < 0 ? -half : T.wallR[i] + 2.5,
       (i, l) => T.py[i] - 0.02 - Math.max(0, Math.abs(l) - half) * 0.004, 5,
       { colors: i => { const g = side < 0 ? T.gravelL[i] : T.gravelR[i]; const c = gc.clone().lerp(gr, Math.min(1, g * 1.4)); return [c.r, c.g, c.b, c.r, c.g, c.b]; } });
     const m = new THREE.Mesh(geo, runMat); m.receiveShadow = true; group.add(m);
@@ -612,7 +613,8 @@ export function buildWorld(renderer, scene, T, G, quality) {
   const curbGeos = [];
   for (const [from, len] of runs(T, i => T.curb[i])) {
     for (const side of [-1, 1]) {
-      const geo = ribbon(T, () => side * (half - 0.25), () => side * (half + T.curbW), (i, l) => T.py[i] + (Math.abs(l) < half + 0.6 ? 0.07 : 0.02), 4, { from, to: from + len, uvA: side < 0 ? 1 : 0, uvB: side < 0 ? 0 : 1 });
+      const a = side < 0 ? -(half + T.curbW) : half - 0.25, b = side < 0 ? -(half - 0.25) : half + T.curbW; // left to right (see the run-off)
+      const geo = ribbon(T, () => a, () => b, (i, l) => T.py[i] + (Math.abs(l) < half + 0.6 ? 0.07 : 0.02), 4, { from, to: from + len, uvA: 0, uvB: 1 });
       curbGeos.push(geo);
     }
   }
@@ -1197,3 +1199,6 @@ function alpineTrees() {
     { w: 1.5, geo: mergeColored([{ geo: bush, color: 0x4b6a30, jitter: 0.3 }]) },
   ];
 }
+
+// shared with the night city (city.js)
+export { canvasTex, rng, mergeColored, asphaltTex, curbTex, bannerTex, checkerTex, fbmNoiseTex, glowTex, ribbon, runs, buildCrowd };

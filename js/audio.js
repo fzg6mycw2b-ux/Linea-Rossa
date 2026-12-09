@@ -182,8 +182,20 @@ export class AudioSys {
   // ambience bed (sea / mountain wind)
   ambience(kind) {
     if (!this.ctx) return;
-    if (this.amb) { try { this.amb.src.stop(); } catch (e) {} this.amb = null; }
+    if (this.amb) { try { this.amb.src.stop(); this.amb.hum && this.amb.hum.stop(); } catch (e) {} this.amb = null; }
     const c = this.ctx;
+    if (kind === 'citta') { // distant city: low traffic rumble with a slow swell, a faint high hum on top
+      const src = this.noiseSrc(true), f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 220; f.Q.value = 0.4;
+      const g = c.createGain(); g.gain.value = 0;
+      const lfo = c.createOscillator(); lfo.frequency.value = 0.07; const lg = c.createGain(); lg.gain.value = 0.035; lfo.connect(lg); lg.connect(g.gain);
+      const hum = c.createOscillator(); hum.type = 'sine'; hum.frequency.value = 100; const hg = c.createGain(); hg.gain.value = 0.004; hum.connect(hg); hg.connect(this.master);
+      src.connect(f); f.connect(g); g.connect(this.master);
+      const base = c.createConstantSource ? c.createConstantSource() : null;
+      if (base) { base.offset.value = 0.09; base.connect(g.gain); base.start(); }
+      src.start(); lfo.start(); hum.start();
+      this.amb = { src, lfo, base, g, hum };
+      return;
+    }
     const src = this.noiseSrc(kind === 'riviera');
     const f = c.createBiquadFilter(); f.type = kind === 'riviera' ? 'lowpass' : 'bandpass'; f.frequency.value = kind === 'riviera' ? 420 : 700; f.Q.value = 0.6;
     const g = c.createGain(); g.gain.value = 0.0;
@@ -195,7 +207,7 @@ export class AudioSys {
     src.start(); lfo.start();
     this.amb = { src, lfo, base, g };
   }
-  stopAmbience() { if (this.amb) { try { this.amb.src.stop(); this.amb.lfo.stop(); this.amb.base && this.amb.base.stop(); } catch (e) {} this.amb = null; } }
+  stopAmbience() { if (this.amb) { try { this.amb.src.stop(); this.amb.lfo.stop(); this.amb.base && this.amb.base.stop(); this.amb.hum && this.amb.hum.stop(); } catch (e) {} this.amb = null; } }
 }
 
 class CarVoice {

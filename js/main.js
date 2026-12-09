@@ -3,9 +3,10 @@ import { EffectComposer } from '../lib/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../lib/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../lib/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from '../lib/jsm/postprocessing/ShaderPass.js';
-import { TRACKS, buildTrack, buildTerrain, terrainHeight } from './trackCore.js';
+import { TRACKS, buildTrack, buildTerrain, terrainHeight, query } from './trackCore.js';
 import { CARS, carById, peakPower } from './cars.js';
 import { buildWorld, gridSlot } from './world.js';
+import { buildCity } from './city.js';
 import { buildCarModel } from './carModel.js';
 import { buildRealModel, hasRealModel, preloadRealModels, prefetchRealModels, releaseRealModels, modelErrors } from './realModel.js';
 import { FX, SmokePass } from './fx.js';
@@ -83,7 +84,7 @@ const FinishMaterial = new THREE.RawShaderMaterial({
       gl_FragColor = vec4(col, 1.0);
     }`,
 });
-let composer, bloom, finish, smokePass, resScale = 1;
+let composer, bloom, finish, smokePass, resScale = 1, bloomStrength = 0.38;
 // Max = the phone's native pixels (up to 3x), Sharp = up to 2x, Fast = 1.25x. Adaptive resolution trims it if frames get slow.
 const PR_CAP = { max: 3, high: 2, low: 1.25 };
 function pixelRatio() { return Math.min(devicePixelRatio || 1, PR_CAP[S.quality] || 2) * resScale; }
@@ -101,7 +102,7 @@ function buildComposer(test = {}) {
   composer.addPass(new RenderPass(scene, camera));
   if (!smokePass) smokePass = new SmokePass(() => cur && cur.fx, camera);
   composer.addPass(smokePass);
-  bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.38, 0.5, 0.92);
+  bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), bloomStrength, 0.5, 0.92);
   composer.addPass(bloom);
   finish = new ShaderPass(FinishMaterial);
   finish.uniforms.res.value.set(w, h);
@@ -178,8 +179,9 @@ async function loadTrack(id, force = false) {
   setLoading(true, `Building ${def.name}…`, 15); await nextFrame();
   if (cur) { cur.world.dispose(); cur.fx.dispose(); cur = null; }
   const tk = getTrack(def.id);
-  setLoading(true, 'Planting trees and painting kerbs…', 55); await nextFrame();
-  const world = buildWorld(renderer, scene, tk.T, tk.G, S.quality);
+  setLoading(true, def.env.city ? 'Switching on the neon…' : 'Planting trees and painting kerbs…', 55); await nextFrame();
+  const world = (def.env.city ? buildCity : buildWorld)(renderer, scene, tk.T, tk.G, S.quality);
+  bloom.strength = bloomStrength = def.env.bloom || 0.38;
   const fx = new FX(scene, S.quality);
   cur = { id: def.id, ...tk, world, fx };
   fx.setView(renderer, camera, scene);
@@ -202,8 +204,26 @@ const NAMES = ['Marco Ferrante', 'Lea Okafor', 'Sven Lindqvist', 'Ren Takeda', '
 // ---------------- showroom (menu) ----------------
 // detailed model when the car has one (AI copies on Low quality keep the light built-in body)
 function makeCar(spec, color, opts = {}) {
-  if (hasRealModel(spec) && !(opts.lod === 'low' && S.quality === 'low')) return buildRealModel(spec, color, opts);
-  return buildCarModel(spec, color, opts);
+  const m = (hasRealModel(spec) && !(opts.lod === 'low' && S.quality === 'low')) ? buildRealModel(spec, color, opts) : buildCarModel(spec, color, opts);
+  if (cur && cur.def.env.night && !opts.ghost && m.dims) addHeadGlow(m);
+  return m;
+}
+// night tracks: a soft glow on each headlamp (shared material, so nothing extra to free per car)
+let headGlowMat = null;
+function addHeadGlow(m) {
+  if (!headGlowMat) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.2, 'rgba(255,250,240,0.55)'); gr.addColorStop(1, 'rgba(255,240,220,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    headGlowMat = new THREE.SpriteMaterial({ map: t, color: new THREE.Color(2.2, 2.1, 1.9), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
+  }
+  const d = m.dims;
+  for (const sx of [-1, 1]) {
+    const sp = new THREE.Sprite(headGlowMat); sp.scale.setScalar(0.75);
+    sp.position.set(sx * d.width * 0.34, 0.68, d.zf + 0.08); m.root.add(sp);
+  }
 }
 function colorFor(spec) { const i = S.colors[spec.id] ?? 0; return spec.colors[i % spec.colors.length][1]; }
 function buildShowcase() {
@@ -221,6 +241,7 @@ function buildShowcase() {
   }
 }
 let menuVoice = null, menuRev = 0, menuRpm = 0, orbitA = 2.4;
+const menuQ = {};
 
 // ---------------- session ----------------
 function clearSession() {
@@ -1062,7 +1083,7 @@ function update(dt, inp) {
     } else ghostModel.root.visible = false;
   }
   if (player) updateCamera(dt, player);
-  cur.world.update(dt, player ? tmpV.set(player.veh.x, player.veh.y, player.veh.z) : camera.position);
+  cur.world.update(dt, player ? tmpV.set(player.veh.x, player.veh.y, player.veh.z) : camera.position, player ? player.veh.heading : 0);
   if (!paused) { cur.fx.update(dt); updateVoices(dt); }
   updateHud(dt);
   const spd = player ? player.veh.speed : 0;
@@ -1093,12 +1114,16 @@ function menuFrame(dt) {
   }
   r = clamp(r, 7.5, 17);
   camera.position.set(p.x + Math.sin(orbitA) * r, p.y + 1.3 + r * 0.06 + Math.sin(orbitA * 0.7) * 0.25, p.z + Math.cos(orbitA) * r);
+  if (cur.def.env.city) { // street circuit: keep the orbit inside the walls (fences and crowds stand right behind them)
+    const q = query(cur.T, camera.position.x, camera.position.z, -1, menuQ), lim = (q.lat > 0 ? q.wallR : q.wallL) - 1.2;
+    if (Math.abs(q.lat) > lim) { const d = (Math.abs(q.lat) - lim) * Math.sign(q.lat); camera.position.x -= q.nx * d; camera.position.z -= q.nz * d; }
+  }
   tmpV.set(p.x, p.y + 0.55, p.z);
   camera.lookAt(tmpV);
   camera.setViewOffset(w, h, w / 2 - cx, h / 2 - cy, w, h);
   if (camera.fov !== 38) { camera.fov = 38; camera.updateProjectionMatrix(); }
   camState.fov = 38;
-  cur.world.update(dt, p);
+  cur.world.update(dt, p, showcase.root.rotation.y);
   if (menuVoice) {
     const s = showcase.spec;
     menuRev = Math.max(0, menuRev - dt);
