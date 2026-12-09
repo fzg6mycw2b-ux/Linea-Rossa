@@ -77,7 +77,7 @@ export const TRACKS = [
       city: true, night: true,
       sky: { elevation: 34, azimuth: 235 },
       sunColor: 0x9fb4ff, sunIntensity: 0.32, hemiSky: 0x3a4c86, hemiGround: 0x1a1420, hemiIntensity: 0.55,
-      fog: 0x1a1628, fogDensity: 0.0011, exposure: 1.0, bloom: 0.5, mtn: 0,
+      fog: 0x1a1628, fogDensity: 0.0011, exposure: 1.0, bloom: 0.5, bloomCap: 16, mtn: 0,
       sea: -999, hillAmp: 0, hillScale: 340, tilt: [0, 0], coast: null,
       grass: [0x2a2a2e, 0x2a2a2e, 0x2a2a2e],
     },

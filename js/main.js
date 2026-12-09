@@ -10,6 +10,10 @@ import { buildCity } from './city.js';
 import { buildCarModel } from './carModel.js';
 import { buildRealModel, hasRealModel, preloadRealModels, prefetchRealModels, releaseRealModels, modelErrors } from './realModel.js';
 import { FX, SmokePass } from './fx.js';
+// The scene renders into a half-float target, which tops out at 65504. A mirror-like car panel catching a
+// street lamp can go past that on iPhone GPUs: the pixel becomes infinite, bloom smears it into big black
+// blocks. A ceiling well above anything visible (tone mapping turns ~16 into white) keeps every pixel finite.
+THREE.ShaderChunk.opaque_fragment += '\ngl_FragColor.rgb = min( gl_FragColor.rgb, vec3( 30000.0 ) );';
 import { AudioSys } from './audio.js';
 import { Input } from './input.js';
 import { RaceCar, collideCars } from './race.js';
@@ -84,7 +88,7 @@ const FinishMaterial = new THREE.RawShaderMaterial({
       gl_FragColor = vec4(col, 1.0);
     }`,
 });
-let composer, bloom, finish, smokePass, resScale = 1, bloomStrength = 0.38;
+let composer, bloom, finish, smokePass, resScale = 1, bloomStrength = 0.38, bloomCap = 30000;
 // Max = the phone's native pixels (up to 3x), Sharp = up to 2x, Fast = 1.25x. Adaptive resolution trims it if frames get slow.
 const PR_CAP = { max: 3, high: 2, low: 1.25 };
 function pixelRatio() { return Math.min(devicePixelRatio || 1, PR_CAP[S.quality] || 2) * resScale; }
@@ -103,6 +107,11 @@ function buildComposer(test = {}) {
   if (!smokePass) smokePass = new SmokePass(() => cur && cur.fx, camera);
   composer.addPass(smokePass);
   bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), bloomStrength, 0.5, 0.92);
+  // how bright a pixel may be when it feeds the glow (night tracks: lamp glints on paint glow like neon, not like flares)
+  bloom.highPassUniforms.maxBright = { value: bloomCap };
+  const hp = bloom.materialHighPassFilter;
+  hp.fragmentShader = 'uniform float maxBright;\n' + hp.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', 'vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( maxBright ) );');
+  hp.needsUpdate = true;
   composer.addPass(bloom);
   finish = new ShaderPass(FinishMaterial);
   finish.uniforms.res.value.set(w, h);
@@ -174,7 +183,7 @@ function setLoading(on, msg, pct) {
   if (pct !== undefined) $('load-bar').style.width = pct + '%';
 }
 async function loadTrack(id, force = false) {
-  if (cur && cur.id === id && !force) return;
+  if (cur && cur.id === id && !force) return false;
   const def = TRACKS.find(t => t.id === id) || TRACKS[0];
   setLoading(true, `Building ${def.name}…`, 15); await nextFrame();
   if (cur) { cur.world.dispose(); cur.fx.dispose(); cur = null; }
@@ -182,11 +191,34 @@ async function loadTrack(id, force = false) {
   setLoading(true, def.env.city ? 'Switching on the neon…' : 'Planting trees and painting kerbs…', 55); await nextFrame();
   const world = (def.env.city ? buildCity : buildWorld)(renderer, scene, tk.T, tk.G, S.quality);
   bloom.strength = bloomStrength = def.env.bloom || 0.38;
+  bloom.highPassUniforms.maxBright.value = bloomCap = def.env.bloomCap || 30000;
   const fx = new FX(scene, S.quality);
   cur = { id: def.id, ...tk, world, fx };
   fx.setView(renderer, camera, scene);
   setLoading(true, 'Polishing the paint…', 90); await nextFrame();
+  if (phase === 'menu') buildShowcase();
+  await warmUp();
   setLoading(false);
+  return true;
+}
+// Compile every shader the scene needs while the loading screen is up. A frame that meets a new material
+// stops to compile it (an iPhone takes a few seconds for a whole track), so the first frames of a new
+// track, and far buildings appearing mid-race, used to stutter. Hidden objects are shown for the warm-up.
+let warming = false;
+async function warmUp() {
+  if (!cur) return;
+  warming = true;
+  const hidden = [];
+  scene.traverse(o => { if (!o.visible && !o.isLight) { hidden.push(o); o.visible = true; } });
+  const prev = renderer.getRenderTarget();
+  try {
+    renderer.setRenderTarget(composer.readBuffer); // the scene draws into the composer's target: compile for that target
+    await Promise.race([renderer.compileAsync(scene, camera), new Promise(r => setTimeout(r, 12000))]);
+  } catch (e) { console.warn(e); }
+  renderer.setRenderTarget(prev);
+  try { if (phase === 'menu') menuFrame(0); composer.render(0); smokePass.warm(renderer, composer.readBuffer); } catch (e) { console.warn(e); } // shadow-map and post programs come from one real frame
+  for (const o of hidden) o.visible = false;
+  warming = false;
 }
 
 // ---------------- game state ----------------
@@ -205,25 +237,7 @@ const NAMES = ['Marco Ferrante', 'Lea Okafor', 'Sven Lindqvist', 'Ren Takeda', '
 // detailed model when the car has one (AI copies on Low quality keep the light built-in body)
 function makeCar(spec, color, opts = {}) {
   const m = (hasRealModel(spec) && !(opts.lod === 'low' && S.quality === 'low')) ? buildRealModel(spec, color, opts) : buildCarModel(spec, color, opts);
-  if (cur && cur.def.env.night && !opts.ghost && m.dims) addHeadGlow(m);
   return m;
-}
-// night tracks: a soft glow on each headlamp (shared material, so nothing extra to free per car)
-let headGlowMat = null;
-function addHeadGlow(m) {
-  if (!headGlowMat) {
-    const c = document.createElement('canvas'); c.width = c.height = 64;
-    const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.2, 'rgba(255,250,240,0.55)'); gr.addColorStop(1, 'rgba(255,240,220,0)');
-    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
-    headGlowMat = new THREE.SpriteMaterial({ map: t, color: new THREE.Color(2.2, 2.1, 1.9), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true });
-  }
-  const d = m.dims;
-  for (const sx of [-1, 1]) {
-    const sp = new THREE.Sprite(headGlowMat); sp.scale.setScalar(0.75);
-    sp.position.set(sx * d.width * 0.34, 0.68, d.zf + 0.08); m.root.add(sp);
-  }
 }
 function colorFor(spec) { const i = S.colors[spec.id] ?? 0; return spec.colors[i % spec.colors.length][1]; }
 function buildShowcase() {
@@ -326,7 +340,6 @@ async function startSession(sameField = false) {
   raceTime = 0; finishOrder = []; resultsShown = false; doneTimer = 0;
   countdown = 0; lightsOn = 0; goDelay = 0.6 + Math.random() * 0.9;
   phase = 'countdown';
-  try { renderer.compile(scene, camera); smokePass.warm(renderer, composer.readBuffer); } catch (e) { /* compiled on first draw instead */ } // AI cars, smoke and skid materials compile now, not mid-race
   drift = S.mode === 'drift' ? { points: 0, mult: 1, time: 0, calm: 0, active: false, total: 0, best: 0, chain: 0 } : null;
   // ghost
   ghost = S.mode === 'trial' ? store.get(`ghost_${cur.id}`, null) : null;
@@ -349,6 +362,10 @@ async function startSession(sameField = false) {
   audio.ambience(cur.id);
   buildMinimap();
   paused = false;
+  // AI cars, smoke and skid materials compile now, not mid-race
+  const slow = setTimeout(() => setLoading(true, 'Lighting up the grid…', 96), 150);
+  await warmUp();
+  clearTimeout(slow); setLoading(false);
 }
 
 function finishPlayerSession() {
@@ -873,8 +890,7 @@ async function goMenu() {
   clearSession();
   audio.stopAmbience();
   phase = 'menu'; paused = false; rivals = null;
-  await loadTrack(S.track);
-  buildShowcase();
+  if (!await loadTrack(S.track)) buildShowcase();
   renderMenu();
   showScreen('menu');
 }
@@ -948,7 +964,7 @@ $('track-list').onclick = async e => {
   const b = e.target.closest('[data-track]'); if (!b || b.dataset.track === S.track) return;
   S.track = b.dataset.track; save(); audio.init(); audio.click();
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
-  await loadTrack(S.track); buildShowcase(); renderMenu();
+  await loadTrack(S.track); renderMenu();
 };
 $('btn-start').onclick = async () => { audio.init(); await loadTrack(S.track); await startSession(); };
 $('btn-settings').onclick = () => { settingsReturn = 'menu'; openSettings(); };
@@ -1024,7 +1040,7 @@ $('cam-seg').onclick = e => { const b = e.target.closest('button'); if (!b) retu
 $('q-seg').onclick = async e => {
   const b = e.target.closest('button'); if (!b || b.dataset.q === S.quality) return;
   S.quality = b.dataset.q; save(); buildComposer();
-  if (phase === 'menu') { await loadTrack(S.track, true); buildShowcase(); }
+  if (phase === 'menu') await loadTrack(S.track, true);
   openSettings();
 };
 $('s-done').onclick = () => showScreen(settingsReturn);
@@ -1036,7 +1052,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const ms = now - last;
   const dt = Math.min(0.05, ms / 1000); last = now;
-  if (!warping) { adaptResolution(ms); update(dt, input.read()); } // resize first: a canvas resized after drawing shows a black frame
+  if (!warping && !warming) { adaptResolution(ms); update(dt, input.read()); } // resize first: a canvas resized after drawing shows a black frame
 }
 function update(dt, inp) {
   const ed = inp.edges;
@@ -1141,14 +1157,9 @@ function menuFrame(dt) {
     setLoading(true, 'Warming up the engines…', 5);
     await nextFrame();
     await preloadRealModels([carById(S.car)], f => setLoading(true, 'Loading your car…', 5 + f * 10)); // the rest load when picked or raced
-    await loadTrack(S.track);
     phase = 'menu';
-    buildShowcase();
+    await loadTrack(S.track); // builds the showcase car and compiles every shader while the loading screen is up
     renderMenu();
-    setLoading(true, 'Warming up shaders…', 95);
-    await nextFrame();
-    try { menuFrame(0); composer.render(0); } catch (e) { console.warn(e); } // first full frame compiles every shader while the loading screen is up
-    await nextFrame();
     setLoading(false);
     showScreen('menu');
     requestAnimationFrame(frame);

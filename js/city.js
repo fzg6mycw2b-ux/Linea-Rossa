@@ -904,7 +904,7 @@ export function buildCity(renderer, scene, T, G, quality) {
       }
       // headlights
       fwd.set(Math.sin(heading), 0, Math.cos(heading));
-      head.intensity = 520;
+      head.intensity = 360;
       head.position.set(focus.x + fwd.x * 2.1, focus.y + 0.75, focus.z + fwd.z * 2.1);
       head.target.position.set(focus.x + fwd.x * 24, focus.y - 0.2, focus.z + fwd.z * 24);
       for (const c of cull) c.im.visible = Math.hypot(c.x - focus.x, c.z - focus.z) - c.r < c.lim;
