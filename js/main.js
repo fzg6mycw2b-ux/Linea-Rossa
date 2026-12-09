@@ -1099,6 +1099,7 @@ function openSettings() {
   $('s-tc').checked = S.tc; $('s-esc').checked = S.esc; $('s-helper').checked = S.helper;
   $('s-steer').value = S.steer; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%';
   $('s-vol').value = S.volume; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%';
+  $('s-music-st').textContent = music.status();
   $('s-music').value = S.music; $('s-music-o').textContent = Math.round(S.music * 100) + '%';
   for (const b of $('cam-seg').children) b.classList.toggle('on', +b.dataset.cam === S.cam);
   for (const b of $('q-seg').children) b.classList.toggle('on', b.dataset.q === S.quality);
@@ -1117,7 +1118,7 @@ $('s-perf').onclick = () => speedTest();
 $('s-helper').onchange = e => { S.helper = e.target.checked; save(); };
 $('s-steer').oninput = e => { S.steer = +e.target.value; $('s-steer-o').textContent = Math.round(S.steer * 100) + '%'; save(); applyAssists(); };
 $('s-vol').oninput = e => { S.volume = +e.target.value; $('s-vol-o').textContent = Math.round(S.volume * 100) + '%'; save(); audio.setVolume(S.volume); };
-$('s-music').oninput = e => { S.music = +e.target.value; $('s-music-o').textContent = Math.round(S.music * 100) + '%'; save(); music.setLevel(S.music); };
+$('s-music').oninput = e => { audio.init(); menuMusic(); S.music = +e.target.value; $('s-music-o').textContent = Math.round(S.music * 100) + '%'; save(); music.setLevel(S.music); };
 $('shake-seg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.shakeAmt = +b.dataset.s; save(); openSettings(); };
 $('cam-seg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.cam = +b.dataset.cam; save(); openSettings(); };
 $('q-seg').onclick = async e => {
@@ -1390,7 +1391,14 @@ function menuFrame(dt) {
   }
 })();
 // first user gesture unlocks audio
-const unlockAudio = () => { if (audio.init() && phase === 'menu') { if (!menuVoice && showcase) menuVoice = audio.createVoice(showcase.spec, true); menuMusic(); } };
-addEventListener('pointerdown', unlockAudio, { once: true });
-addEventListener('keydown', unlockAudio, { once: true });
+// iOS only lets audio start from a finished tap (touchend / click), not from the touch-down, so listen for all of them
+// and keep listening until the context is really running.
+const unlockAudio = () => {
+  if (!audio.init()) return;
+  if (phase === 'menu') { if (!menuVoice && showcase) menuVoice = audio.createVoice(showcase.spec, true); menuMusic(); }
+  if (audio.ctx.state === 'running') for (const ev of unlockEvents) removeEventListener(ev, unlockAudio, true);
+};
+setInterval(() => { if ($('settings').classList.contains('show')) $('s-music-st').textContent = music.status(); }, 500);
+const unlockEvents = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'];
+for (const ev of unlockEvents) addEventListener(ev, unlockAudio, true);
 }

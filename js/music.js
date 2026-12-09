@@ -35,7 +35,16 @@ const ARPS = {
 };
 
 export class MenuMusic {
-  constructor(sys) { this.sys = sys; this.on = false; this.level = 0.6; this.timer = 0; }
+  constructor(sys) { this.sys = sys; this.on = false; this.level = 0.6; this.timer = 0; this.err = ''; this.bars = 0; }
+  // one line for Settings: what the music is doing right now
+  status() {
+    const c = this.sys.ctx;
+    if (this.err) return 'Music error: ' + this.err;
+    if (!c) return 'Music is waiting for your first tap.';
+    if (c.state !== 'running') return 'Phone audio is ' + c.state + '. Tap the screen, and check the silent switch and volume.';
+    if (!this.on) return 'Music plays on the main menu.';
+    return this.bars ? 'Music playing (bar ' + this.bars + ').' : 'Music starting…';
+  }
 
   build() {
     const c = this.sys.ctx;
@@ -93,7 +102,7 @@ export class MenuMusic {
 
   start() {
     const c = this.sys.ctx; if (!c || this.on) return;
-    if (!this.bus) this.build();
+    if (!this.bus) { try { this.build(); } catch (e) { this.err = 'setup: ' + (e && e.message || e); console.error(e); return; } }
     this.on = true;
     clearTimeout(this.stopT);
     this.bus.gain.cancelScheduledValues(c.currentTime);
@@ -117,7 +126,10 @@ export class MenuMusic {
     const c = this.sys.ctx;
     if (c.state !== 'running') { this.next = c.currentTime + 0.1; return; }
     if (this.next < c.currentTime - 0.2) this.next = c.currentTime + 0.05; // fell behind (tab asleep): pick up cleanly
-    while (this.next < c.currentTime + 0.35) { this.playBar(this.next); this.next += BAR; }
+    while (this.next < c.currentTime + 0.35) {
+      try { this.playBar(this.next); this.bars++; } catch (e) { this.err = 'bar ' + this.bars + ': ' + (e && e.message || e); console.error(e); }
+      this.next += BAR; // a failed bar is skipped, not retried forever
+    }
   }
 
   // ---- arrangement ----
