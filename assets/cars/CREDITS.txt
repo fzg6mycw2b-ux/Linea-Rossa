@@ -44,10 +44,16 @@ calder.glb.txt  (Calder C1 Hybrid)
   https://sketchfab.com/3d-models/mclaren-p1-wwwvecarzcom-adae2edc721e4ce7b31c1d06a581e30a
   CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
 
+raven.glb.txt  (Sovereign Raven V)
+  "Cadillac CT5-V Blackwing" by RPMRender
+  https://sketchfab.com/3d-models/cadillac-ct5-v-blackwing-39a10acff4e4463f90a08be3a80a78b0
+  Sketchfab Standard licence  https://sketchfab.com/licenses
+
 Changes made for Linea Rossa (all models): parts regrouped into one body, four wheels and four brake callipers;
 duplicate data removed; geometry simplified; textures resized to at most 1024 px and converted to WebP; vertex data
 quantised; a lighter copy of each part added for drawing at a distance. Engines hidden under closed bonnets were removed
-from the GT-R, Mustang and Giulia models, and a flat shadow plane from the Stradale model. In the game the paint
+from the GT-R, Mustang and Giulia models, and a flat shadow plane from the Stradale model. The Blackwing's tail-lamp lenses were split from its window glass
+so they can light up. In the game the paint
 and tail-light materials are replaced at runtime so the cars can be recoloured and show brake lights.
 
 The adapted models keep the licence of their source: the CC BY-NC-SA ones are shared under CC BY-NC-SA 4.0, the

@@ -210,6 +210,9 @@ export const CARS = [
     id: 'raven', make: 'Sovereign', model: 'Raven V', tag: 'Supercharged V8 saloon',
     blurb: 'Supercharged 6.2 V8 with 893 Nm, rear drive and four doors. Heavy, loud and gloriously rude.',
     based: 'American super-saloon',
+    glb: 'assets/cars/raven.glb.txt',
+    credit: { title: 'Cadillac CT5-V Blackwing', author: 'RPMRender', url: 'https://sketchfab.com/3d-models/cadillac-ct5-v-blackwing-39a10acff4e4463f90a08be3a80a78b0', license: 'Sketchfab Standard', licenseUrl: 'https://sketchfab.com/licenses' },
+    glbMap: { paint: /^Material_26$/, tail: /^tail_Material_21$/ },
     mass: 1870, wheelbase: 2.95, cgFront: 0.52, cgH: 0.51, trackW: 1.62, wheelR: 0.34,
     drive: 'RWD', frontTorque: 0, mu: 1.12, inertiaK: 1.15,
     // supercharged: full boost at any rpm, no lag (so turbo: false) but a whine that climbs with the revs
