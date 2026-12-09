@@ -1,12 +1,55 @@
-giuliana.glb.txt (a binary glTF 2.0 file stored as base64 text)
+Car models in Linea Rossa
+=========================
 
-Based on "2016 Alfa Romeo Giulia Quadrifoglio" by Ddiaz Design
-https://sketchfab.com/3d-models/2016-alfa-romeo-giulia-quadrifoglio-8985b52ac8a84aaf90ccaa5669697001
-Licensed under CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
+Each <id>.glb.txt is a binary glTF 2.0 file stored as base64 text (the host serves only certain file types).
+The cars in the game have fictional names; the 3D models they use are adapted from these works.
 
-Changes made for Linea Rossa: duplicate data removed, geometry simplified to about
-135,000 triangles, textures resized to 1024 px and converted to WebP, meshes compressed
-into one quantised binary file. In the game the paint, glass and tail-light materials are replaced at runtime.
+giuliana.glb.txt  (Albarossa Giuliana QV)
+  "2016 Alfa Romeo Giulia Quadrifoglio" by Ddiaz Design
+  https://sketchfab.com/3d-models/2016-alfa-romeo-giulia-quadrifoglio-8985b52ac8a84aaf90ccaa5669697001
+  CC BY-NC-SA 4.0  https://creativecommons.org/licenses/by-nc-sa/4.0/
 
-This adapted model is shared under the same licence (CC BY-NC-SA 4.0): non-commercial use only.
-Alfa Romeo, Giulia and Quadrifoglio are trademarks of their owner; this game is not affiliated with them.
+raiden.glb.txt  (Takumi Raiden GT)
+  "2017 Nissan GT-R (R35)" by Ddiaz Design
+  https://sketchfab.com/3d-models/2017-nissan-gt-r-r35-341010423e1e455db4da893c052d1cc6
+  CC BY-NC-SA 4.0  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+pfalz.glb.txt  (Pfalz 912 RS)
+  "2019 Porsche 911 (991.2) GT3 RS" by Ddiaz Design
+  https://sketchfab.com/3d-models/2019-porsche-911-9912-gt3-rs-97ea84db846e4945961dffb8b2d7af18
+  CC BY-NC-SA 4.0  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+toro.glb.txt  (Toro Sfuriato V10)
+  "2015 Lamborghini Huracan LP610-4" by Ddiaz Design
+  https://sketchfab.com/3d-models/2015-lamborghini-huracan-lp610-4-6857c07260714cbbbb3b4b1d7087604f
+  CC BY-NC-SA 4.0  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+cuneo.glb.txt  (Toro Cuneo V12)
+  "2021 Lamborghini Countach LPI 800-4" by Lexyc16
+  https://sketchfab.com/3d-models/2021-lamborghini-countach-lpi-800-4-d76b94884432422b966d1a7f8815afb5
+  CC BY-NC 4.0  https://creativecommons.org/licenses/by-nc/4.0/
+
+trentatre.glb.txt  (Albarossa Trentatré Stradale)
+  "Alfa Romeo Stradale 1967" by Ipatov Kirill
+  https://sketchfab.com/3d-models/alfa-romeo-stradale-1967-fbb6adc7a6e84c3db6969e1debcd364b
+  CC BY-NC 4.0  https://creativecommons.org/licenses/by-nc/4.0/
+
+stampede.glb.txt  (Colt Stampede GT)
+  "2015 Ford Mustang GT (S550)" by Mona x Supercars
+  https://sketchfab.com/3d-models/2015-ford-mustang-gt-s550-0382a22e782c4a9e8c0dc0f0dc587103
+  CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
+
+calder.glb.txt  (Calder C1 Hybrid)
+  "Mclaren P1 | www.vecarz.com" by vecarz
+  https://sketchfab.com/3d-models/mclaren-p1-wwwvecarzcom-adae2edc721e4ce7b31c1d06a581e30a
+  CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
+
+Changes made for Linea Rossa (all models): parts regrouped into one body, four wheels and four brake callipers;
+duplicate data removed; geometry simplified; textures resized to at most 1024 px and converted to WebP; vertex data
+quantised; a lighter copy of each part added for drawing at a distance. Engines hidden under closed bonnets were removed
+from the GT-R, Mustang and Giulia models, and a flat shadow plane from the Stradale model. In the game the paint
+and tail-light materials are replaced at runtime so the cars can be recoloured and show brake lights.
+
+The adapted models keep the licence of their source: the CC BY-NC-SA ones are shared under CC BY-NC-SA 4.0, the
+CC BY-NC ones may not be used commercially, and all require the credit above.
+Car makers' names and designs are trademarks of their owners; this game is not affiliated with any of them.

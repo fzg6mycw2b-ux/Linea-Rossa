@@ -12,27 +12,49 @@ export const hasRealModel = spec => !!spec.glb && loaded.has(spec.id);
 export const modelErrors = {}; // spec.id -> why the detailed model could not be used (shown in the menu)
 
 // Models ship as base64 text (the host only serves certain file types): fetch, decode, and hand the bytes to GLTFLoader.
+// Loads only what is asked for (the menu car, then the race field); repeated calls share the same download.
+const pending = new Map(); // spec.id -> promise
 export async function preloadRealModels(specs, onProgress = () => {}) {
-  const list = specs.filter(s => s.glb && !loaded.has(s.id));
-  const loader = new GLTFLoader();
+  const list = specs.filter(s => s.glb && !loaded.has(s.id) && !modelErrors[s.id]);
+  if (!list.length) return;
   let done = 0;
-  await Promise.all(list.map(async spec => {
-    try {
-      const res = await fetch(spec.glb);
-      if (!res.ok) throw new Error('download failed (' + res.status + ')');
-      const b64 = (await res.text()).trim();
-      const bin = atob(b64), bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      onProgress(0.5 / list.length + done / list.length);
-      const gltf = await new Promise((ok, no) => loader.parse(bytes.buffer, '', ok, no));
-      prepare(gltf.scene);
-      loaded.set(spec.id, { scene: gltf.scene });
-    } catch (err) {
-      modelErrors[spec.id] = String((err && err.message) || err).slice(0, 120);
-      console.warn('Detailed model unavailable for', spec.id, err);
-    }
-    done++; onProgress(done / list.length);
+  await Promise.all(list.map(spec => {
+    if (!pending.has(spec.id)) pending.set(spec.id, loadOne(spec).finally(() => pending.delete(spec.id)));
+    return pending.get(spec.id).then(() => { done++; onProgress(done / list.length); });
   }));
+}
+async function loadOne(spec) {
+  try {
+    const res = await fetch(spec.glb);
+    if (!res.ok) throw new Error('download failed (' + res.status + ')');
+    const b64 = (await res.text()).trim();
+    const bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const gltf = await new Promise((ok, no) => new GLTFLoader().parse(bytes.buffer, '', ok, no));
+    prepare(gltf.scene);
+    loaded.set(spec.id, { scene: gltf.scene });
+  } catch (err) {
+    modelErrors[spec.id] = String((err && err.message) || err).slice(0, 120);
+    console.warn('Detailed model unavailable for', spec.id, err);
+  }
+}
+
+// Frees the GPU copies of models no car on screen uses (phones run out of texture memory with every car resident).
+export function releaseRealModels(keepIds) {
+  for (const [id, { scene }] of loaded) {
+    if (keepIds.has(id)) continue;
+    const seen = new Set();
+    scene.traverse(o => {
+      if (!o.isMesh) return;
+      o.geometry.dispose();
+      for (const m of [].concat(o.material)) {
+        if (seen.has(m)) continue; seen.add(m);
+        for (const k in m) if (m[k] && m[k].isTexture) m[k].dispose();
+        m.dispose();
+      }
+    });
+    loaded.delete(id);
+  }
 }
 
 // one-time material fixes on the shared source scene
@@ -49,8 +71,9 @@ function prepare(scene) {
   });
 }
 
-// default node/material naming (the Giulia); other models override through spec.glbMap
-const DEF = { wheel: /3DWheel (Front|Rear) (L|R)/i, caliper: /^Calliper (Front|Rear) (L|R)/i, paint: /paint/i, tail: /red_glass/i };
+// default node/material naming (the Giulia and the converted cars); other models override through spec.glbMap.
+// GLTFLoader turns spaces in node names into underscores, so match either.
+const DEF = { wheel: /3DWheel[ _](Front|Rear)[ _](L|R)/i, caliper: /^Calliper[ _](Front|Rear)[ _](L|R)/i, paint: /paint/i, tail: /red_glass/i };
 
 export function buildRealModel(spec, colorHex, { ghost = false } = {}) {
   const MAP = Object.assign({}, DEF, spec.glbMap), WHEEL = MAP.wheel, CALIPER = MAP.caliper;
@@ -108,11 +131,21 @@ export function buildRealModel(spec, colorHex, { ghost = false } = {}) {
     if (!o.isMesh) return;
     if (ghost) { o.material = ghostMat; o.castShadow = o.receiveShadow = false; return; }
     const n = o.material.name || '';
-    if (MAP.paint.test(n)) o.material = paint;
+    if (MAP.paint.test(n)) {
+      const src = o.material; // keep the artist's baked shading and panel detail under the chosen colour
+      if (src.aoMap && !paint.aoMap) { paint.aoMap = src.aoMap; paint.aoMapIntensity = src.aoMapIntensity; paint.needsUpdate = true; }
+      if (src.normalMap && !paint.normalMap) { paint.normalMap = src.normalMap; paint.normalScale.copy(src.normalScale); paint.needsUpdate = true; }
+      o.material = paint;
+    }
     else if (MAP.tail.test(n)) o.material = tailMat;
     o.castShadow = !o.material.transparent;
     o.receiveShadow = !o.material.transparent;
   });
+
+  // distance versions: each LOD_<name> node is a lighter copy of its sibling <name>; hidden until the car is far away
+  const lodPairs = [];
+  model.traverse(o => { if (o.name.startsWith('LOD_') && o.parent) { const full = o.parent.children.find(c => c.name === o.name.slice(4)); if (full) lodPairs.push([full, o]); } });
+  for (const [, lod] of lodPairs) lod.visible = false;
 
   // wheels: steer group at the hub, spin group inside it; calipers steer but do not spin
   const wheels = [];
@@ -130,6 +163,7 @@ export function buildRealModel(spec, colorHex, { ghost = false } = {}) {
     }
     wheels.push({ steer, spin, front, side: left ? 1 : -1 });
   }
+  for (const [full, lod] of lodPairs) if (lod.parent !== full.parent) full.parent.attach(lod); // a calliper's copy follows it onto the steering
   body.attach(holder); // everything else rides on the suspension
 
   // overall size for camera framing
@@ -141,6 +175,12 @@ export function buildRealModel(spec, colorHex, { ghost = false } = {}) {
     root, body, wheels, paint, tailMat, revMat, headMat, dims, real: true,
     setColor(hex) { if (paint) { const m = paintMaterial(hex); paint.color.copy(m.color); paint.metalness = m.metalness; paint.roughness = m.roughness; m.dispose(); } },
     setBrake(on) { if (!ghost) tailMat.emissiveIntensity = on ? 5 : 0.9; },
+    far: false,
+    setLod(dist) { // lighter copy beyond ~15 m (with a margin so it does not flicker at the boundary)
+      if (ghost || !lodPairs.length) return;
+      const far = this.far ? dist > 12 : dist > 15; if (far === this.far) return;
+      this.far = far; for (const [full, lod] of lodPairs) { full.visible = !far; lod.visible = far; }
+    },
     dispose() { for (const m of own) m && m.dispose && m.dispose(); }, // shared geometry stays cached for the next race
   };
 }

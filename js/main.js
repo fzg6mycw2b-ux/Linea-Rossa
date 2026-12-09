@@ -7,7 +7,7 @@ import { TRACKS, buildTrack, buildTerrain, terrainHeight } from './trackCore.js'
 import { CARS, carById, peakPower } from './cars.js';
 import { buildWorld, gridSlot } from './world.js';
 import { buildCarModel } from './carModel.js';
-import { buildRealModel, hasRealModel, preloadRealModels, modelErrors } from './realModel.js';
+import { buildRealModel, hasRealModel, preloadRealModels, releaseRealModels, modelErrors } from './realModel.js';
 import { FX } from './fx.js';
 import { AudioSys } from './audio.js';
 import { Input } from './input.js';
@@ -206,23 +206,45 @@ function clearSession() {
   if (cur) cur.fx.clearSkids();
 }
 
-function startSession() {
+// Opponents for a race. At most MAX_REAL different detailed models share the track (each holds its own textures, and
+// phones run short of graphics memory); extra opponents reuse them in other colours.
+const MAX_REAL = 4;
+let field = null, fieldKey = '';
+function pickField(pspec, n) {
+  const pool = CARS.filter(c => c.id !== pspec.id).sort(() => Math.random() - 0.5);
+  const out = []; let real = pspec.glb ? 1 : 0;
+  for (const c of pool) { if (out.length >= n) break; if (c.glb) { if (real >= MAX_REAL) continue; real++; } out.push(c); }
+  for (let i = 0; out.length < n; i++) out.push(out[i]);
+  return out;
+}
+async function startSession(sameField = false) {
+  const pspec = carById(S.car);
+  const nOpp = S.mode === 'race' ? S.opp : 0;
+  const key = pspec.id + ':' + nOpp;
+  if (!sameField || !field || fieldKey !== key) { field = pickField(pspec, nOpp); fieldKey = key; }
+  const keep = new Set([pspec.id, ...field.map(c => c.id)]);
+  releaseRealModels(keep);
+  const need = [pspec, ...field].filter(c => c.glb && !hasRealModel(c) && !modelErrors[c.id]);
+  if (need.length) {
+    setLoading(true, 'Bringing the cars to the grid…', 10); await nextFrame();
+    await preloadRealModels([...new Set(need)], f => setLoading(true, 'Bringing the cars to the grid…', 10 + f * 85));
+    setLoading(false);
+  }
   perf.acc = perf.n = perf.t = 0; // judge the frame rate on the race, not the menu
   audio.init(); audio.setVolume(S.volume);
   if (menuVoice) { menuVoice.dispose(); menuVoice = null; }
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
   clearSession();
   const T = cur.T, G = cur.G;
-  const pspec = carById(S.car);
-  const nOpp = S.mode === 'race' ? S.opp : 0;
   const slotP = S.mode === 'race' ? Math.min(nOpp, Math.ceil(nOpp * 0.6)) : 0;
-  const pool = CARS.filter(c => c.id !== pspec.id).sort(() => Math.random() - 0.5);
   const names = NAMES.slice().sort(() => Math.random() - 0.5);
-  let ai = 0;
+  let ai = 0; const firstColour = new Map();
   for (let slot = 0; slot <= nOpp; slot++) {
     const isP = slot === slotP;
-    const spec = isP ? pspec : pool[ai % pool.length];
-    const color = isP ? colorFor(spec) : spec.colors[(Math.random() * spec.colors.length) | 0][1];
+    const spec = isP ? pspec : field[ai];
+    const twins = isP ? 0 : field.slice(0, ai).filter(c => c === spec).length; // a repeated model gets the next colour along
+    if (!isP && !twins) firstColour.set(spec, (Math.random() * spec.colors.length) | 0);
+    const color = isP ? colorFor(spec) : spec.colors[(firstColour.get(spec) + twins) % spec.colors.length][1];
     const c = new RaceCar(spec, T, G, { player: isP, name: isP ? 'You' : names[ai % names.length], color });
     const g = gridSlot(T, slot);
     c.place(g.x, g.z, g.heading);
@@ -532,6 +554,7 @@ function syncCar(c, dt) {
   m.root.rotation.order = 'YXZ';
   m.root.rotation.set(-r.pg, r.h, r.rg);
   m.body.rotation.set(-r.bp, 0, r.br);
+  if (m.setLod && c !== player) m.setLod(Math.hypot(r.x - camera.position.x, r.y - camera.position.y, r.z - camera.position.z));
   const tb = performance.now() / 1000, bz = v.speed * 1.9; // kerb/grass judder tied to road speed, not frame rate
   m.body.position.y = (c.onCurb ? Math.sin(tb * bz * 3.1) * 0.006 : 0) + (c.offRoad >= 2 ? (Math.sin(tb * 23 + c.veh.x) * 0.6 + Math.sin(tb * 37) * 0.4) * 0.01 * clamp(v.speed / 20, 0, 1) : 0);
   for (let i = 0; i < 4; i++) {
@@ -805,8 +828,10 @@ function renderMenu() {
   $('car-tag').textContent = spec.tag;
   $('car-blurb').textContent = spec.blurb;
   const cr = $('car-credit'), cd = spec.credit;
-  cr.hidden = !(cd && hasRealModel(spec)) && !(spec.glb && modelErrors[spec.id]);
-  if (spec.glb && modelErrors[spec.id] && !hasRealModel(spec)) cr.textContent = 'Detailed 3D model unavailable on this device (' + modelErrors[spec.id] + '), so the simple body is used.';
+  const fetching = spec.glb && !hasRealModel(spec) && !modelErrors[spec.id];
+  cr.hidden = !(cd && hasRealModel(spec)) && !(spec.glb && modelErrors[spec.id]) && !fetching;
+  if (fetching) cr.textContent = 'Loading the detailed 3D model…';
+  else if (spec.glb && modelErrors[spec.id] && !hasRealModel(spec)) cr.textContent = 'Detailed 3D model unavailable on this device (' + modelErrors[spec.id] + '), so the simple body is used.';
   else  if (!cr.hidden) cr.innerHTML = `3D model: <a href="${esc(cd.url)}" target="_blank" rel="noopener">“${esc(cd.title)}”</a> by ${esc(cd.author)}, <a href="${esc(cd.licenseUrl)}" target="_blank" rel="noopener">${esc(cd.license)}</a>. Optimised and recoloured for this game.`;
   const kw = peakPower(spec), hp = Math.round(kw * 1.341);
   const maxTq = Math.max(...spec.torque.map(t => t[1]));
@@ -834,9 +859,15 @@ function renderMenu() {
 
 function changeCar(d) {
   const i = CARS.findIndex(c => c.id === S.car);
-  S.car = CARS[(i + d + CARS.length) % CARS.length].id; save();
+  const spec = CARS[(i + d + CARS.length) % CARS.length];
+  S.car = spec.id; save();
   audio.init(); audio.click();
-  buildShowcase(); renderMenu();
+  buildShowcase(); renderMenu(); // simple body straight away, swapped for the detailed one when it arrives
+  if (spec.glb && !hasRealModel(spec) && !modelErrors[spec.id]) preloadRealModels([spec]).then(() => {
+    if (S.car !== spec.id || phase !== 'menu') return;
+    releaseRealModels(new Set([spec.id]));
+    buildShowcase(); renderMenu();
+  });
 }
 $('car-prev').onclick = () => changeCar(-1);
 $('car-next').onclick = () => changeCar(1);
@@ -859,15 +890,15 @@ $('track-list').onclick = async e => {
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
   await loadTrack(S.track); buildShowcase(); renderMenu();
 };
-$('btn-start').onclick = async () => { audio.init(); await loadTrack(S.track); startSession(); };
+$('btn-start').onclick = async () => { audio.init(); await loadTrack(S.track); await startSession(); };
 $('btn-settings').onclick = () => { settingsReturn = 'menu'; openSettings(); };
 $('btn-help').onclick = () => showScreen('help');
 $('h-done').onclick = () => showScreen(phase === 'menu' ? 'menu' : 'pause');
 $('p-resume').onclick = () => setPaused(false);
-$('p-restart').onclick = () => { audio.resume(); startSession(); };
+$('p-restart').onclick = () => { audio.resume(); startSession(true); };
 $('p-settings').onclick = () => { settingsReturn = 'pause'; openSettings(); };
 $('p-quit').onclick = () => { audio.resume(); goMenu(); };
-$('r-again').onclick = () => startSession();
+$('r-again').onclick = () => startSession(true);
 $('r-menu').onclick = () => goMenu();
 $('tc-pause').onclick = () => setPaused(true);
 document.addEventListener('visibilitychange', () => { if (document.hidden && (phase === 'race' || phase === 'countdown') && !paused) setPaused(true); }); // switching apps pauses the race
@@ -1045,8 +1076,7 @@ function menuFrame(dt) {
   try {
     setLoading(true, 'Warming up the engines…', 5);
     await nextFrame();
-    const models = preloadRealModels(CARS, f => setLoading(true, 'Loading car models…', 5 + f * 10));
-    await models;
+    await preloadRealModels([carById(S.car)], f => setLoading(true, 'Loading your car…', 5 + f * 10)); // the rest load when picked or raced
     await loadTrack(S.track);
     phase = 'menu';
     buildShowcase();

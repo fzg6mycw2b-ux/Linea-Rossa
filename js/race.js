@@ -23,7 +23,12 @@ export class RaceCar {
     this.veh.reset(x, z, heading);
     const q = query(this.T, x, z, -1, this.q);
     this.trackIdx = q.i; this.updateTrack(true);
-    this.veh.y = this.groundY;
+    // ground height and slope under the car before physics runs (cars wait on the grid without stepping; Monte Alto's grid is 20 m up)
+    const v = this.veh, fx = Math.sin(heading), fz = Math.cos(heading), half = v.L / 2, s = {};
+    const hf = surfaceAt(this.T, this.G, x + fx * half, z + fz * half, this.trackIdx, s).h || 0;
+    const hr = surfaceAt(this.T, this.G, x - fx * half, z - fz * half, this.trackIdx, s).h || 0;
+    this.groundY = (hf + hr) / 2; this.pitchG = Math.atan2(hf - hr, v.L);
+    v.y = this.groundY;
   }
 
   updateTrack(init = false) {
