@@ -12,6 +12,9 @@ function pac(alpha, B, C) {
 }
 
 export const LAT_GRIP = 1.5;
+// Player drift: how long the slide holds after the arrow is let go (s), and how much a held arrow tightens the line
+// (extra share of grip-limited cornering; 0.45 before 2026-12-09, when tight city corners could not be made).
+const DRIFT_HOLD = 0.65, DRIFT_TURN = 0.9;
 const HELPER_K = 1.4, HELPER_RATE = 3.2;
 // arcade cornering on top of the tyres (player helper): full-arrow turn rate (rad/s) and how much of the extra
 // lateral acceleration is paid back as speed loss
@@ -435,13 +438,13 @@ export class Vehicle {
     }
     const sg = D.sgn, along = u * sg;                         // > 0: arrow held into the drift
     if (along < -0.35 || speed < 7 || this.gear <= 0) D.exit = true;
-    if (Math.abs(u) < 0.12 && !input.handbrake) { D.calm += dt; if (D.calm > 0.3) D.exit = true; } else D.calm = 0;
+    if (Math.abs(u) < 0.12 && !input.handbrake) { D.calm += dt; if (D.calm > DRIFT_HOLD) D.exit = true; } else D.calm = 0; // arrow let go: the slide carries on a moment on a wider line
     if (D.exit && along > 0.4 && D.beta > 0.12 && speed > 9) D.exit = false;   // caught it again
-    const bT = D.exit ? 0 : 0.3 + 0.22 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0);
-    D.beta += clamp(bT - D.beta, -1.8 * dt, 1.5 * dt);
+    const bT = D.exit ? 0 : 0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0);
+    D.beta += clamp(bT - D.beta, -(D.exit ? 1.2 : 1.8) * dt, 1.5 * dt);   // the tyres catch gently on the way out
     const gAvg = (W[0].grip + W[1].grip + W[2].grip + W[3].grip) / 4;
     const aGrip = s.mu * gAvg * LAT_GRIP * G * (1 + s.downforce * speed * speed * 1.6 / (this.m * G));
-    const aD = D.exit ? aGrip * 0.7 * clamp(D.beta / 0.3, 0, 1) : aGrip * (0.8 + 0.45 * clamp(along, 0, 1));
+    const aD = D.exit ? aGrip * 0.7 * clamp(D.beta / 0.3, 0, 1) : aGrip * (0.8 + DRIFT_TURN * clamp(along, 0, 1)); // arrow held: a tighter line
     const thrust = Math.max(0, rawDrive) / this.m * 0.7;
     const scrub = 1.5 + 4 * D.beta + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0);
     let v = speed + (thrust - scrub - brakeTotal / this.m - drag / this.m - (this.slopeF || 0) * G) * dt;
