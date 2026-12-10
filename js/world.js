@@ -542,8 +542,11 @@ export function buildWorld(renderer, scene, T, G, quality) {
   scene.environment = envRT.texture;
   scene.environmentIntensity = env.envIntensity ?? 0.62; // sky fill, set per track to a clear-sky sun:sky ratio (threejs-lighting-and-gi sun-sky.mjs)
   disposables.push(envRT, carEnvRT, pmrem);
+  // the env scene's own pieces are only needed for the two bakes above
+  disposables.push(sky2.material, sky2.geometry, groundDisk.geometry, groundDisk.material);
 
   const noiseT = fbmNoiseTex(256, 7);
+  disposables.push(noiseT); // referenced from shader uniforms only, so the mesh traversal never finds it
   const SB = { tSBTerr: { value: null }, tSBObj: { value: null }, uSB: { value: new THREE.Vector4(0, 0, 0, 0) }, uSBFocus: { value: new THREE.Vector3() } };
   scene.fog = new THREE.FogExp2(env.fog, env.fogDensity);
   renderer.toneMappingExposure = env.exposure;
@@ -693,11 +696,12 @@ export function buildWorld(renderer, scene, T, G, quality) {
   if (env.sea > -100) {
     const Wd = G.res + 1, dd = new Uint8Array(Wd * Wd);
     for (let i = 0; i < Wd * Wd; i++) dd[i] = Math.max(0, Math.min(255, (env.sea - G.H[i]) / 14 * 255));
-    const depthT = new THREE.DataTexture(dd, Wd, Wd, THREE.RedFormat); depthT.magFilter = depthT.minFilter = THREE.LinearFilter; depthT.needsUpdate = true;
+    const depthT = new THREE.DataTexture(dd, Wd, Wd, THREE.RedFormat); depthT.magFilter = depthT.minFilter = THREE.LinearFilter; depthT.needsUpdate = true; disposables.push(depthT);
     seaMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.07, metalness: 0.0, envMapIntensity: 1.3 });
+    const swellT = bakeSwell(noiseT); disposables.push(swellT);
     seaMat.onBeforeCompile = (sh) => {
       seaU = sh.uniforms;
-      sh.uniforms.tNoise = { value: noiseT }; sh.uniforms.tSlope = { value: bakeSwell(noiseT) }; sh.uniforms.tDepth = { value: depthT }; sh.uniforms.uTime = { value: 0 };
+      sh.uniforms.tNoise = { value: noiseT }; sh.uniforms.tSlope = { value: swellT }; sh.uniforms.tDepth = { value: depthT }; sh.uniforms.uTime = { value: 0 };
       sh.uniforms.uOrg = { value: new THREE.Vector2(G.x0, G.z0) }; sh.uniforms.uSize = { value: G.size };
       sh.uniforms.uShallow = { value: new THREE.Color(0x2fa6a0) }; sh.uniforms.uDeep = { value: new THREE.Color(0x0a3550) };
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');

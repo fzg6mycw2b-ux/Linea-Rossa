@@ -140,12 +140,14 @@ export class FX {
       if (d < 4) {
         const i = this.knext; this.knext = (this.knext + 1) % this.M;
         const o = i * 12;
-        this.kpos.set([prev.lx, prev.y + 0.02, prev.lz, prev.rx, prev.y + 0.02, prev.rz, lx, y + 0.02, lz, rx2, y + 0.02, rz2], o);
-        const a = Math.min(0.7, strength * 0.75);
-        this.ka.set([prev.a, prev.a, a, a], i * 4);
+        const kp = this.kpos, py = prev.y + 0.02, ny = y + 0.02;
+        kp[o] = prev.lx; kp[o + 1] = py; kp[o + 2] = prev.lz; kp[o + 3] = prev.rx; kp[o + 4] = py; kp[o + 5] = prev.rz;
+        kp[o + 6] = lx; kp[o + 7] = ny; kp[o + 8] = lz; kp[o + 9] = rx2; kp[o + 10] = ny; kp[o + 11] = rz2;
+        const a = Math.min(0.7, strength * 0.75), ka = this.ka, ko = i * 4;
+        ka[ko] = prev.a; ka[ko + 1] = prev.a; ka[ko + 2] = a; ka[ko + 3] = a;
         this.kDirty = true; if (i < this.kLo) this.kLo = i; if (i > this.kHi) this.kHi = i;
         prev.a = a;
-      }
+      } else prev.a = 0; // a jump (reset, teleport): the next stretch fades in from nothing instead of popping at the old opacity
       prev.x = x; prev.y = y; prev.z = z; prev.lx = lx; prev.lz = lz; prev.rx = rx2; prev.rz = rz2;
     } else this.trails.set(key, { x, y, z, lx, lz, rx: rx2, rz: rz2, a: 0 });
   }
@@ -174,14 +176,16 @@ export class FX {
     this.updateRest(dt);
   }
   updateRest(dt) {
+    let slive = 0;
     for (let i = 0; i < this.SN; i++) {
       const p = this.sp[i];
       if (p.life <= 0) { this.salpha[i] = 0; continue; }
-      p.life -= dt; p.vy -= 9.8 * dt;
+      slive++; p.life -= dt; p.vy -= 9.8 * dt;
       this.spos[i * 3] += p.vx * dt; this.spos[i * 3 + 1] += p.vy * dt; this.spos[i * 3 + 2] += p.vz * dt;
       this.salpha[i] = Math.min(1, p.life * 3);
     }
-    const sa = this.sparks.geometry.attributes; sa.position.needsUpdate = sa.alpha.needsUpdate = true;
+    if (slive || this.wasSparks) { const sa = this.sparks.geometry.attributes; sa.position.needsUpdate = sa.alpha.needsUpdate = true; } // no upload while none are alive (one more after the last dies, to clear it)
+    this.wasSparks = slive > 0;
     if (this.kDirty) { // upload only the quads written since last frame, not the whole skid buffer
       const k = this.skids.geometry.attributes, lo = this.kLo, n = this.kHi - lo + 1;
       k.position.clearUpdateRanges(); k.position.addUpdateRange(lo * 12, n * 12); k.a.clearUpdateRanges(); k.a.addUpdateRange(lo * 4, n * 4);

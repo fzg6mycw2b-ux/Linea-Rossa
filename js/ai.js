@@ -78,7 +78,7 @@ export class AIDriver {
     let blocked = false;
     for (const o of cars) {
       if (o === c) continue;
-      let ds = o.progress - c.progress;
+      let ds = o.sRel - c.sRel; // position on the lap, so a gap of more than a lap still wraps the right way
       if (ds < -T.total / 2) ds += T.total; if (ds > T.total / 2) ds -= T.total;
       if (ds > 0 && ds < 22) {
         const dl = o.lat - c.lat;

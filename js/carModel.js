@@ -355,14 +355,14 @@ export function buildCarModel(spec, colorHex, { ghost = false, lod = 'high' } = 
   return {
     root, body, wheels, paint, tailMat, revMat, headMat,
     dims: { length: L, width: Wd, height: H, zf, zr },
-    setColor(hex) { if (paint) { const n = paintMaterial(hex); paint.color.copy(n.color); paint.metalness = n.metalness; paint.roughness = n.roughness; } },
+    setColor(hex) { if (paint) { const n = paintMaterial(hex); paint.color.copy(n.color); paint.metalness = n.metalness; paint.roughness = n.roughness; n.dispose(); } },
     setBrake(on, reverse) {
       if (ghost) return;
       tailMat.emissiveIntensity = on ? 4.5 : 0.9;
       revMat.emissiveIntensity = reverse ? 3 : 0;
     },
     dispose() {
-      root.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material.dispose) o.material.dispose(); });
+      root.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material.dispose) { if (o.material.map && o.material.map.isCanvasTexture) o.material.map.dispose(); o.material.dispose(); } });
     },
   };
 }

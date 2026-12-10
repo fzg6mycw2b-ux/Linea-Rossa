@@ -309,6 +309,9 @@ export function buildCity(renderer, scene, T, G, quality) {
     scene.environment = envRT.texture;
     scene.environmentIntensity = 0.85;
     disposables.push(envRT, pmrem, merged);
+    // the 520 window planes were merged into one geometry, and the street, lamp pools and sky only fed the bake
+    for (const g of wins) g.dispose();
+    es.traverse(o => { if (o.isMesh && o.geometry !== merged) { o.geometry.dispose(); if (o.material !== skyMat) o.material.dispose(); } });
   }
   scene.fog = new THREE.FogExp2(env.fog, env.fogDensity);
   renderer.toneMappingExposure = env.exposure;
@@ -353,14 +356,14 @@ export function buildCity(renderer, scene, T, G, quality) {
   const road = new THREE.Mesh(ribbon(T, () => -half, () => half, i => T.py[i], 16), roadMat);
   road.receiveShadow = true; group.add(road);
 
-  const runTex = streetTex(); runTex.anisotropy = 8;
+  const runTex = streetTex(); runTex.anisotropy = 8; disposables.push(runTex);
   const runMat = cityLit(new THREE.MeshStandardMaterial({ map: runTex, color: 0xb0b0b6, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), U, { wet: 0.9, puddles: true });
   for (const side of [-1, 1]) {
     const m = new THREE.Mesh(ribbon(T, i => side < 0 ? -(T.wallL[i] + 0.1) : half, i => side < 0 ? -half : T.wallR[i] + 0.1, (i) => T.py[i] - 0.015, 6, { uvA: 0, uvB: 1 }), runMat);
     m.receiveShadow = true; group.add(m);
   }
   // street level everywhere else (wet, puddled)
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2), cityLit(new THREE.MeshStandardMaterial({ map: streetTex(), color: 0x9a9aa0, roughness: 0.55 }), U, { wet: 0.8, puddles: true }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000).rotateX(-Math.PI / 2), cityLit(new THREE.MeshStandardMaterial({ map: runTex, color: 0x9a9aa0, roughness: 0.55 }), U, { wet: 0.8, puddles: true }));
   {
     const uv = ground.geometry.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 9000 / 7, uv.getY(i) * 9000 / 7);
     ground.material.map.anisotropy = 8;

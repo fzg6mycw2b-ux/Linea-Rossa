@@ -9,6 +9,13 @@ export class Input {
     this.steerRaw = 0;                      // -1 (left) .. 1 (right)
     this.dir = 0;                           // -1 / 0 / 1: which arrow is held
     this.t = 0;
+    this.clearers = [];                     // one per control: forgets its fingers and un-highlights it
+  }
+
+  // drop every held finger and highlight (app switch, pause, results: the finger-up may never arrive)
+  clear() {
+    this.steerRaw = 0; this.dir = 0; this.hold.gas = this.hold.brake = this.hold.hb = 0; this.pressed.clear();
+    for (const f of this.clearers) f();
   }
 
   bindTouch(root) {
@@ -21,6 +28,7 @@ export class Input {
       el.addEventListener('pointerdown', e => { e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (err) { /* ok */ } ids.add(e.pointerId); set(); });
       const up = e => { ids.delete(e.pointerId); set(); };
       el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+      this.clearers.push(() => { ids.clear(); set(); });
     }
     // one-shot buttons
     for (const [id, name] of [['tc-cam', 'camera'], ['tc-reset', 'reset']]) {
@@ -39,8 +47,9 @@ export class Input {
       pad.addEventListener('pointermove', e => { if (e.pointerId === pid) { e.preventDefault(); side(e.clientX); } });
       const end = e => { if (e.pointerId !== pid) return; pid = null; this.dir = 0; if (aL) aL.classList.remove('on'); if (aR) aR.classList.remove('on'); };
       pad.addEventListener('pointerup', end); pad.addEventListener('pointercancel', end); pad.addEventListener('lostpointercapture', end);
+      this.clearers.push(() => { pid = null; this.dir = 0; if (aL) aL.classList.remove('on'); if (aR) aR.classList.remove('on'); });
     }
-    addEventListener('blur', () => { this.steerRaw = 0; this.dir = 0; this.hold.gas = this.hold.brake = this.hold.hb = 0; });
+    addEventListener('blur', () => this.clear());
   }
 
   read(dtOverride) {

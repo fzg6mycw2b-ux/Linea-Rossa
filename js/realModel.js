@@ -39,8 +39,12 @@ async function download(spec) {
   return bytes.buffer;
 }
 const fetched = new Map(); // spec.id -> promise of the file's bytes, downloaded ahead of the race but not yet parsed
+// at most 3 downloads at once: each one is decoded from base64 in memory, and several together can spike iOS past its limit
+let inflight = 0; const waiters = [];
+const takeSlot = async () => { if (inflight < 3) { inflight++; return; } await new Promise(r => waiters.push(r)); }; // a freed slot is handed straight on
+const freeSlot = () => { const w = waiters.shift(); if (w) w(); else inflight--; };
 const bytesOf = spec => {
-  if (!fetched.has(spec.id)) fetched.set(spec.id, download(spec).catch(err => { fetched.delete(spec.id); throw err; }));
+  if (!fetched.has(spec.id)) fetched.set(spec.id, takeSlot().then(() => download(spec).finally(freeSlot)).catch(err => { fetched.delete(spec.id); throw err; }));
   return fetched.get(spec.id);
 };
 // Gets the next race's cars ready in the background while the menu is up: all downloads start at once, then the
@@ -49,7 +53,7 @@ let parseQueue = Promise.resolve();
 // wanted(spec) is asked again just before each parse, so a car the player no longer needs (or a race that has
 // already started) is never parsed mid-game.
 export function prefetchRealModels(specs, wanted = () => true) {
-  for (const s of specs) if (s.glb && !loaded.has(s.id) && !modelErrors[s.id]) bytesOf(s).then(() => {
+  for (const s of specs) if (s.glb && !loaded.has(s.id) && !modelErrors[s.id] && !pending.has(s.id)) bytesOf(s).then(() => {
     parseQueue = parseQueue.then(() => new Promise(r => setTimeout(r, 150))).then(() => wanted(s) && preloadRealModels([s]));
   }, () => {});
 }
@@ -67,10 +71,10 @@ const loader = new GLTFLoader();
 async function loadOne(spec) {
   try {
     const buf = await bytesOf(spec);
-    fetched.delete(spec.id); // the parsed scene replaces the raw bytes
     const gltf = await loader.parseAsync(buf, '');
     prepare(gltf.scene);
     loaded.set(spec.id, { scene: gltf.scene });
+    fetched.delete(spec.id); // the parsed scene replaces the raw bytes (dropped only now, so a second request never downloads it again)
   } catch (err) {
     modelErrors[spec.id] = String((err && err.message) || err).slice(0, 120);
     console.warn('Detailed model unavailable for', spec.id, err);

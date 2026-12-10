@@ -99,7 +99,7 @@
     <div class="assist-row" id="assist-row"></div>
   </div>
   <div id="touch" class="touch">
-    <div id="tc-steer" class="tc-steer" aria-label="Steering: touch and hold left or right"><div class="tc-arrow" id="tc-left"><svg viewBox="0 0 24 24"><path d="M16 4.5v15L5.5 12z"/></svg></div><div class="tc-arrow" id="tc-right"><svg viewBox="0 0 24 24"><path d="M8 4.5v15L18.5 12z"/></svg></div></div>
+    <div id="tc-steer" class="tc-steer" role="group" aria-label="Steering: touch and hold left or right"><div class="tc-arrow" id="tc-left"><svg viewBox="0 0 24 24"><path d="M16 4.5v15L5.5 12z"/></svg></div><div class="tc-arrow" id="tc-right"><svg viewBox="0 0 24 24"><path d="M8 4.5v15L18.5 12z"/></svg></div></div>
     <button id="tc-hb" aria-label="Handbrake">Handbrake</button>
     <button id="tc-brake" aria-label="Brake">Brake</button>
     <button id="tc-gas" aria-label="Throttle">Gas</button>
@@ -137,11 +137,14 @@
   <div class="modal">
     <h2>Settings</h2>
     <div class="set-grid">
+      <div class="set-col">
       <h3>Driving assists</h3>
       <label class="tog"><input type="checkbox" id="s-helper"><span>Steering helper</span><small>Each arrow asks for a share of the tyres' grip, so turning is smooth and the car won't plough or spin. Off in Drift mode. Drift any time: tap Handbrake while holding an arrow.</small></label>
       <label class="tog"><input type="checkbox" id="s-tc"><span>Traction control</span><small>Stops wheelspin. Turn off for burnouts and power slides.</small></label>
       <label class="tog"><input type="checkbox" id="s-esc"><span>Stability control</span><small>Catches spins. Always off in Drift mode.</small></label>
       <label class="rng"><span>Counter-steer help</span><input type="range" id="s-steer" min="0" max="1" step="0.05"><output id="s-steer-o"></output></label>
+      </div>
+      <div class="set-col">
       <h3>Camera &amp; display</h3>
       <div class="row-opt"><label>Camera</label><div class="seg small" id="cam-seg"><button data-cam="0">Chase</button><button data-cam="1">Far</button><button data-cam="2">Hood</button><button data-cam="3">Bumper</button></div></div>
       <div class="row-opt"><label>Camera shake</label><div class="seg small" id="shake-seg"><button data-s="0">Off</button><button data-s="0.5">Low</button><button data-s="1">Full</button></div></div>
@@ -152,6 +155,7 @@
       <label class="rng"><span>Volume</span><input type="range" id="s-vol" min="0" max="1" step="0.05"><output id="s-vol-o"></output></label>
       <label class="rng"><span>Music</span><input type="range" id="s-music" min="0" max="1" step="0.05"><output id="s-music-o"></output></label>
       <p class="credit" id="s-music-st"></p>
+      </div>
     </div>
     <div class="modal-actions"><button class="go" id="s-done">Done</button></div>
   </div>

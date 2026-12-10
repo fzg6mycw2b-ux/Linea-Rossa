@@ -82,7 +82,9 @@ const FinishMaterial = new THREE.RawShaderMaterial({
       float amt = speed * smoothstep(0.25, 0.85, r) * 0.05;
       if (amt > 0.0004) { vec3 acc = col; for (int i = 1; i < 7; i++) acc += tap(uv - c * amt * float(i) / 6.0); col = acc / 7.0; }
       float ca = (0.0004 + speed * 0.0012 + hit * 0.008) * smoothstep(0.35, 0.9, r);
-      col.r = tap(uv + c * ca).r * 0.5 + col.r * 0.5; col.b = tap(uv - c * ca).b * 0.5 + col.b * 0.5;
+      if (length(c) * ca * res.x > 0.25) { // under a quarter of a pixel apart the fringe is invisible: skip the two extra taps
+        col.r = tap(uv + c * ca).r * 0.5 + col.r * 0.5; col.b = tap(uv - c * ca).b * 0.5 + col.b * 0.5;
+      }
       col *= 1.0 - smoothstep(0.42, 1.0, r) * 0.42;
       float n = fract(sin(dot(uv * res + time * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
       col += (n - 0.5) * 0.008;
@@ -122,18 +124,21 @@ function buildComposer(test = {}) {
 }
 buildComposer();
 // adaptive resolution: drop render scale when frames get slow, creep back up when there is headroom
-const perf = { acc: 0, n: 0, t: 0 };
+const perf = { acc: 0, n: 0, t: 0, fast: 0 };
 function adaptResolution(ms) {
   if (warping || document.hidden || perf.testing) return;
   perf.acc += Math.min(ms, 100); perf.n++; perf.t += ms; // capped: a one-off stall (shaders compiling as a race loads) can't drag the average down alone
   if (perf.t < 2000) return;
   const avg = perf.acc / perf.n; perf.acc = perf.n = perf.t = 0; perf.last = avg;
   const prev = resScale;
-  if (avg > 21) resScale = Math.max(S.quality === 'max' ? 0.67 : 0.8, resScale - 0.07);
-  else if (avg < 13.5) resScale = Math.min(1, resScale + 0.05);
+  // down at once, up only after three fast windows in a row: stepping back and forth reallocates the render targets every 2 s
+  if (avg > 21) { perf.fast = 0; resScale = Math.max(S.quality === 'max' ? 0.67 : 0.8, resScale - 0.07); }
+  else if (avg < 13.5) { if (++perf.fast >= 3) { perf.fast = 0; resScale = Math.min(1, resScale + 0.05); } }
+  else perf.fast = 0;
   if (resScale !== prev) { const pr = pixelRatio(); renderer.setPixelRatio(pr); composer.setPixelRatio(pr); composer.setSize(innerWidth, innerHeight); }
 }
 addEventListener('resize', () => {
+  menuRects.age = 99;
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false); composer.setSize(w, h);
   finish.uniforms.res.value.set(w, h);
@@ -349,6 +354,10 @@ async function startSession(sameField = false) {
   const key = pspec.id + ':' + nOpp;
   if (!sameField || !field || fieldKey !== key) { field = pickField(pspec, nOpp); fieldKey = key; }
   const keep = new Set([pspec.id, ...field.map(c => c.id)]);
+  input.clear();
+  // take the showcase and the grid out of the scene first, so no frame draws geometry that release is about to dispose
+  if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
+  clearMenuGrid();
   releaseRealModels(keep);
   const need = fieldSpecs(pspec, field).filter(c => c.glb && !hasRealModel(c) && !modelErrors[c.id]);
   if (need.length) {
@@ -362,6 +371,7 @@ async function startSession(sameField = false) {
   if (showcase) { scene.remove(showcase.root); showcase.dispose(); showcase = null; }
   clearMenuGrid();
   clearSession();
+  bestRec = store.get(`best_${cur.id}`, null); // kept in memory for the HUD instead of parsing storage every update
   const T = cur.T, G = cur.G;
   const slotP = S.mode === 'race' ? Math.min(nOpp, Math.ceil(nOpp * 0.6)) : 0;
   const names = NAMES.slice().sort(() => Math.random() - 0.5);
@@ -472,7 +482,7 @@ function simStep(dt) {
     c.raceActive = true;
     c.lastIn = inp;
     c.step(dt, inp);
-    if (c.ai && c.ai.stuck > 3.5) { c.resetToTrack(); c.ai.stuck = 0; }
+    if (c.ai && c.ai.stuck > 3.5) { c.resetToTrack(); breakTrails(c); c.ai.stuck = 0; }
     for (const e of c.events) handleEvent(c, e);
     c.events.length = 0;
     for (const e of c.veh.events) handleVehEvent(c, e);
@@ -512,7 +522,7 @@ function handleEvent(c, e) {
       const key = `best_${cur.id}`;
       const rec = store.get(key, null);
       const isRecord = S.mode !== 'drift' && (!rec || lt < rec.time);
-      if (isRecord) store.set(key, { time: lt, car: c.spec.id });
+      if (isRecord) { bestRec = { time: lt, car: c.spec.id }; store.set(key, bestRec); }
       if (S.mode === 'trial') {
         finishGhostLap(lt);
         showMsg(fmt(lt), isRecord ? 'New track record' : isBest ? 'Personal best' : `Lap ${done}`, 2.6);
@@ -734,6 +744,8 @@ function syncCar(c, dt) {
   m.setBrake(braking, v.gear === -1);
 }
 
+// a reset teleports the car: end all four wheel trails so no skid mark is drawn across the jump
+function breakTrails(c) { for (let i = 0; i < 4; i++) cur.fx.skidBreak(c.name + i); }
 function emitFx(c, dt) {
   const v = c.veh, fx = cur.fx;
   const near = dist2Cam(c) < 160 * 160;
@@ -783,24 +795,22 @@ function updateVoices(dt) {
 
 // ---------------- HUD ----------------
 const tach = $('tach'), tctx = tach.getContext('2d');
-function drawTach(v) {
-  const s = v.spec, W = 300, cx = 150, cy = 150, R = 118;
-  const ctx = tctx; ctx.clearRect(0, 0, W, W);
-  const maxR = Math.ceil(s.limiter / 1000) * 1000;
-  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
-  const ang = r => a0 + (a1 - a0) * clamp(r / maxR, 0, 1);
-  // backdrop
+// The dial's fixed parts are drawn once per car (and again once the fonts arrive), not 60 times a second.
+let faceKey = '', faceCache = null;
+function tachFace(s, maxR, a0, a1, ang) {
+  const key = s.id + '|' + document.fonts.check('700 18px "Saira Condensed"') + document.fonts.check('600 12px "Saira"');
+  if (key === faceKey) return faceCache;
+  faceKey = key;
+  const W = 300, cx = 150, cy = 150, R = 118;
+  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = W; return c; };
+  const bottom = mk(), top = mk();
+  let ctx = bottom.getContext('2d'); ctx.lineCap = 'round';
   const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, R + 18);
   g.addColorStop(0, 'rgba(12,12,14,0.82)'); g.addColorStop(1, 'rgba(12,12,14,0.55)');
   ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R + 16, 0, 7); ctx.fill();
-  // red zone
   ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(255,40,60,0.85)';
   ctx.beginPath(); ctx.arc(cx, cy, R - 4, ang(s.redline), ang(maxR)); ctx.stroke();
-  // rpm fill
-  const rr = clamp(v.rpm, 0, maxR);
-  const grd = ctx.createLinearGradient(cx - R, 0, cx + R, 0); grd.addColorStop(0, 'rgba(243,239,230,0.15)'); grd.addColorStop(1, 'rgba(243,239,230,0.55)');
-  ctx.strokeStyle = grd; ctx.lineWidth = 9; ctx.beginPath(); ctx.arc(cx, cy, R - 4, a0, ang(rr)); ctx.stroke();
-  // ticks
+  ctx = top.getContext('2d'); ctx.lineCap = 'round';
   ctx.fillStyle = '#f3efe6'; ctx.font = '700 18px "Saira Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (let r = 0; r <= maxR; r += 500) {
     const a = ang(r), major = r % 1000 === 0;
@@ -809,6 +819,24 @@ function drawTach(v) {
     ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); ctx.lineTo(cx + Math.cos(a) * (R - 9), cy + Math.sin(a) * (R - 9)); ctx.stroke();
     if (major) { ctx.fillStyle = r >= s.redline ? '#ff3b4e' : '#f3efe6'; ctx.fillText(String(r / 1000), cx + Math.cos(a) * (R - 36), cy + Math.sin(a) * (R - 36)); }
   }
+  ctx.font = '600 12px "Saira", sans-serif'; ctx.fillStyle = '#857f75'; ctx.fillText('gear', cx + 78, cy + 100);
+  ctx.fillText('rpm × 1000', cx - 64, cy + 96);
+  return faceCache = { bottom, top };
+}
+function drawTach(v) {
+  const s = v.spec, W = 300, cx = 150, cy = 150, R = 118;
+  const ctx = tctx; ctx.clearRect(0, 0, W, W);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineCap = 'round'; // the dial was always drawn with these (they carried over from the tick loop)
+  const maxR = Math.ceil(s.limiter / 1000) * 1000;
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+  const ang = r => a0 + (a1 - a0) * clamp(r / maxR, 0, 1);
+  const face = tachFace(s, maxR, a0, a1, ang);
+  ctx.drawImage(face.bottom, 0, 0); // backdrop and red zone
+  // rpm fill
+  const rr = clamp(v.rpm, 0, maxR);
+  const grd = ctx.createLinearGradient(cx - R, 0, cx + R, 0); grd.addColorStop(0, 'rgba(243,239,230,0.15)'); grd.addColorStop(1, 'rgba(243,239,230,0.55)');
+  ctx.strokeStyle = grd; ctx.lineWidth = 9; ctx.beginPath(); ctx.arc(cx, cy, R - 4, a0, ang(rr)); ctx.stroke();
+  ctx.drawImage(face.top, 0, 0); // ticks, numbers and the fixed labels
   // needle
   const na = ang(rr);
   ctx.strokeStyle = '#ff3b4e'; ctx.lineWidth = 4; ctx.lineCap = 'round';
@@ -823,8 +851,6 @@ function drawTach(v) {
   ctx.font = '800 italic 44px "Saira Condensed", sans-serif';
   ctx.fillStyle = v.rpm > s.redline * 0.95 ? '#ff3b4e' : '#f2c14e';
   ctx.fillText(gear, cx + 78, cy + 72);
-  ctx.font = '600 12px "Saira", sans-serif'; ctx.fillStyle = '#857f75'; ctx.fillText('gear', cx + 78, cy + 100);
-  ctx.fillText('rpm × 1000', cx - 64, cy + 96);
   // shift lights
   const n = 9;
   for (let i = 0; i < n; i++) {
@@ -894,7 +920,7 @@ function renderAssists() {
   const a = player.veh.assists;
   $('assist-row').innerHTML = `<span class="${a.tc ? '' : 'off'}" id="as-tc">TC${a.tc ? '' : ' off'}</span><span id="as-esc">ESC${a.esc ? '' : ' off'}</span><span>${a.autoGear ? 'Auto' : 'Manual'}</span>`;
 }
-let hudT = 0;
+let hudT = 0, bestRec = null;
 function updateHud(dt) {
   if (!player) return;
   hudT += dt;
@@ -915,7 +941,7 @@ function updateHud(dt) {
   const curT = player.lap >= 1 && !player.finished && player.lapStart !== undefined && phase !== 'countdown' ? raceTime - player.lapStart : 0;
   $('h-time').textContent = player.lap >= 1 ? fmt(curT) : '0:00.000';
   $('h-last').textContent = fmt(player.lapTimes[player.lapTimes.length - 1]);
-  const rec = store.get(`best_${cur.id}`, null);
+  const rec = bestRec;
   $('h-best').textContent = fmt(Math.min(player.bestLap, rec ? rec.time : Infinity));
   if (S.mode === 'trial') {
     const d = ghostDelta();
@@ -933,7 +959,7 @@ function updateHud(dt) {
 
 // ---------------- results ----------------
 function showResults() {
-  resultsShown = true;
+  resultsShown = true; input.clear();
   const st = standings();
   const T = $('r-table');
   if (S.mode === 'race') {
@@ -941,10 +967,11 @@ function showResults() {
     $('r-title').textContent = pos === 1 ? 'Victory' : `You finished P${pos}`;
     $('r-sub').textContent = `${cur.def.name} · ${S.laps} laps · ${['Easy', 'Pro', 'Legend'][S.diff]}`;
     const leader = st[0];
+    const finishD = S.laps * cur.T.total, ref = leader.finished ? finishD : leader.progress; // the finish line, not a leader who keeps driving on autopilot
     T.innerHTML = '<tr><th>#</th><th>Driver</th><th class="t">Time</th><th class="t">Best lap</th></tr>' + st.map((c, i) => {
       let time;
       if (c.finished) time = i === 0 ? fmt(c.finishTime) : '+' + (c.finishTime - leader.finishTime).toFixed(3);
-      else { const gap = (leader.progress - c.progress) / Math.max(20, c.veh.speed || 40); time = c.progress < leader.progress - cur.T.total ? '+1 lap' : '+' + (gap + (raceTime - (leader.finishTime || raceTime))).toFixed(1) + 's'; }
+      else { const gap = (ref - c.progress) / Math.max(20, c.veh.speed || 40); time = c.progress < ref - cur.T.total ? '+1 lap' : '+' + (gap + (raceTime - (leader.finishTime || raceTime))).toFixed(1) + 's'; }
       return `<tr class="${c.player ? 'me' : ''}"><td class="n">${i + 1}</td><td>${esc(c.name)}<small>${esc(c.spec.make + ' ' + c.spec.model)}</small></td><td class="t">${time}</td><td class="t">${fmt(c.bestLap)}</td></tr>`;
     }).join('');
   } else if (S.mode === 'drift') {
@@ -973,7 +1000,7 @@ let settingsReturn = 'menu';
 function setPaused(p) {
   if (phase === 'menu' || phase === 'loading') return;
   paused = p;
-  if (p) { audio.suspend(); showScreen('pause'); }
+  if (p) { input.clear(); audio.suspend(); showScreen('pause'); }
   else { audio.resume(); showScreen('hud'); acc = 0; }
 }
 
@@ -989,6 +1016,7 @@ async function goMenu() {
 
 // ---------------- menu UI ----------------
 function renderMenu() {
+  menuRects.age = 99; // the panels may have changed size
   const spec = carById(S.car);
   $('car-make').textContent = spec.make;
   $('car-model').textContent = spec.model;
@@ -1069,7 +1097,7 @@ $('p-quit').onclick = () => { audio.resume(); goMenu(); };
 $('r-again').onclick = () => startSession(true);
 $('r-menu').onclick = () => goMenu();
 $('tc-pause').onclick = () => setPaused(true);
-document.addEventListener('visibilitychange', () => { if (document.hidden) music.stop(0.3); else menuMusic(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) music.stop(0.3); else { menuMusic(); syncSoundBtn(); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden && (phase === 'race' || phase === 'countdown') && !paused) setPaused(true); }); // switching apps pauses the race
 
 // settings modal
@@ -1162,7 +1190,7 @@ function update(dt, inp) {
   if (!paused && player) {
     pIn.throttle = inp.throttle; pIn.brake = inp.brake; pIn.steer = inp.steer; pIn.handbrake = inp.handbrake; pIn.analog = inp.analog; pIn.helper = !!S.helper && S.mode !== 'drift';
     if (ed.has('camera')) { S.cam = (S.cam + 1) % 4; save(); camState.init = false; look.yaw = look.pitch = 0; }
-    if (ed.has('reset') && phase === 'race' && !player.finished) { player.resetToTrack(); cur.fx.skidBreak('You0'); camState.init = false; if (drift) loseDrift('Reset'); }
+    if (ed.has('reset') && phase === 'race' && !player.finished) { player.resetToTrack(); breakTrails(player); camState.init = false; if (drift) loseDrift('Reset'); }
     // countdown
     if (phase === 'countdown') {
       countdown += dt;
@@ -1289,13 +1317,17 @@ function nextShot() {
   return makeShot('orbit');
 }
 
+// the two menu panels' boxes, read from layout a few times a second instead of every frame
+const menuRects = { L: null, R: null, age: 99 };
+function refreshMenuRects() { menuRects.L = document.querySelector('.menu-left').getBoundingClientRect(); menuRects.R = document.querySelector('.menu-car').getBoundingClientRect(); menuRects.age = 0; }
 function menuFrame(dt) {
   if (!showcase) return;
+  if (!menuRects.L || (menuRects.age += dt) > 0.4) refreshMenuRects();
   const p = showcase.root.position;
   syncMenuGrid(dt);
   // frame the car in the free space between the menu panels, sized to fit it
   const w = innerWidth, h = innerHeight;
-  const L = document.querySelector('.menu-left').getBoundingClientRect(), R = document.querySelector('.menu-car').getBoundingClientRect();
+  const L = menuRects.L, R = menuRects.R;
   const t = Math.tan(19 * Math.PI / 180), len = (showcase.dims ? showcase.dims.length : 4.7) + 0.6;
   let cx = w / 2, cy = h / 2, r;
   if (w > h) { // landscape: the gap between the two columns
@@ -1416,9 +1448,13 @@ const unlockAudio = () => {
   if (c.state === 'running') for (const ev of unlockEvents) removeEventListener(ev, unlockAudio, true);
 };
 // "Tap for sound": a real button for the phone's audio rules, visible only while the audio is still locked
-const syncSoundBtn = () => { $('btn-sound').hidden = !!(audio.ctx && audio.ctx.state === 'running'); };
+// the browser tells us when audio starts or stops (iOS interrupts it for calls and alarms); a slow check is only the safety net
+const syncSoundBtn = () => {
+  const c = audio.ctx; if (c && !c.onstatechange) c.onstatechange = syncSoundBtn;
+  const hide = !!(c && c.state === 'running'); if ($('btn-sound').hidden !== hide) $('btn-sound').hidden = hide;
+};
 $('btn-sound').onclick = () => { unlockAudio(); setTimeout(syncSoundBtn, 150); setTimeout(syncSoundBtn, 600); };
-setInterval(syncSoundBtn, 700);
+setInterval(syncSoundBtn, 3000);
 setInterval(() => { if ($('settings').classList.contains('show')) $('s-music-st').textContent = music.status(); }, 500);
 const unlockEvents = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'];
 syncSoundBtn();

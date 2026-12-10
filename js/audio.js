@@ -106,10 +106,13 @@ export class AudioSys {
   buffers(spec) {
     if (this.cache[spec.id]) return this.cache[spec.id];
     const s = spec.sound;
-    const lowRpm = 1300, highRpm = Math.round(spec.redline * 0.62);
+    const lowRpm = 1300, highRpm = Math.round(spec.redline * 0.62), ctx = this.ctx;
+    let lowOff = null;
     const r = {
       lowRpm, highRpm,
-      lowOn: genEngine(this.ctx, s, lowRpm, true, false), lowOff: genEngine(this.ctx, s, lowRpm, false, false),
+      lowOn: genEngine(this.ctx, s, lowRpm, true, false),
+      // only the player's voice uses the off-throttle low layer, so rivals never pay for synthesising it
+      get lowOff() { return lowOff || (lowOff = genEngine(ctx, s, lowRpm, false, false)); },
       highOn: genEngine(this.ctx, s, highRpm, true, true), highOff: genEngine(this.ctx, s, highRpm, false, true),
     };
     this.cache[spec.id] = r;
@@ -182,7 +185,7 @@ export class AudioSys {
   // ambience bed (sea / mountain wind)
   ambience(kind) {
     if (!this.ctx) return;
-    if (this.amb) { try { this.amb.src.stop(); this.amb.hum && this.amb.hum.stop(); } catch (e) {} this.amb = null; }
+    this.stopAmbience(); // also stops the lfo and the constant source, which the old inline stop left running
     const c = this.ctx;
     if (kind === 'citta') { // distant city: low traffic rumble with a slow swell, a faint high hum on top
       const src = this.noiseSrc(true), f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 220; f.Q.value = 0.4;
@@ -277,7 +280,7 @@ class CarVoice {
     const rpm = clamp(s.rpm, sp.idle * 0.8, sp.limiter + 200);
     this.load += ((s.throttle > 0.05 ? 0.25 + s.throttle * 0.75 : 0) - this.load) * 0.25;
     const L = this.load;
-    const hiMix = clamp((rpm - this.B.lowRpm * 1.7) / (this.B.highRpm * 0.95 - this.B.lowRpm * 1.7), 0, 1);
+    const hiMix = clamp((rpm - this.B.lowRpm * 1.7) / (Math.max(100, this.B.highRpm * 0.95 - this.B.lowRpm * 1.7)), 0, 1);
     const lo = Math.cos(hiMix * Math.PI / 2), hi = Math.sin(hiMix * Math.PI / 2);
     const dop = s.doppler || 1;
     for (const k in this.layers) {

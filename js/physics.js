@@ -388,7 +388,7 @@ export class Vehicle {
 
     // ---- arcade drift (player): handbrake + arrow starts it, the arrow holds the angle and the line ----
     if (input.drift) this.driftStep(dt, input, speed, vLong, rawDrive, brakeTotal, drag, x0, z0, h0, slip0);
-    else if (this.dr) this.dr.on = false;
+    else { if (this.dr) this.dr.on = false; this.drifting = 0; }
 
     // ---- body motion (visual) ----
     const kr = 60, cr = 9;
@@ -449,7 +449,8 @@ export class Vehicle {
     const scrub = 1.5 + 4 * D.beta + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0);
     let v = speed + (thrust - scrub - brakeTotal / this.m - drag / this.m - (this.slopeF || 0) * G) * dt;
     v = Math.max(0, v);
-    const phi = Math.atan2(this.vx0, this.vz0) - sg * (aD / Math.max(v, 5)) * dt;
+    // at a standstill atan2(0, 0) is 0 and would snap the car toward +Z: carry on from the heading and slip angle instead
+    const phi = (speed > 0.5 ? Math.atan2(this.vx0, this.vz0) : h0 + sg * D.beta) - sg * (aD / Math.max(v, 5)) * dt;
     const head = phi - sg * D.beta;
     this.vx = Math.sin(phi) * v; this.vz = Math.cos(phi) * v;
     let dh = head - h0; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
