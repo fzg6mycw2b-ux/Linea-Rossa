@@ -289,23 +289,24 @@ function makeCar(spec, color, opts = {}) {
 // materials roll their lit colour off softly above a knee (like a film shoulder, ceiling just under the bloom threshold) and limit the clear-coat highlight. Emissive lights
 // (tail, head, brake lamps) are not touched. One shared uniform switches it, so cars carry no per-track shaders.
 const carShoulder = { value: 0 };
+const carShoulderP = { value: new THREE.Vector3(0.8, 2.0, 2.0) }; // knee, curve steepness (ceiling = knee + 1/steepness), clear-coat cap
 function patchShoulder(m) {
   if (m.userData.shoulder) return;
   m.userData.shoulder = true;
   const prev = m.onBeforeCompile, key = m.customProgramCacheKey;
   m.onBeforeCompile = function (sh, r) {
     if (prev) prev.call(this, sh, r);
-    sh.uniforms.uShoulder = carShoulder;
-    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'uniform float uShoulder;\nvoid main() {').replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+    sh.uniforms.uShoulder = carShoulder; sh.uniforms.uShoulderP = carShoulderP;
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'uniform float uShoulder;\nuniform vec3 uShoulderP;\nvoid main() {').replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if (uShoulder > 0.5) {
         vec3 Lt = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + reflectedLight.directSpecular + reflectedLight.indirectSpecular;
         float lum = max(max(Lt.r, Lt.g), Lt.b);
-        if (lum > 0.65) { // ceiling about 0.9, just under the bloom threshold (0.92): lit paint never feeds bloom, only real lights do
-          float over = lum - 0.65, k = (0.65 + over / (1.0 + over * 4.0)) / lum;
+        if (lum > uShoulderP.x) { // soft ceiling a little above the bloom threshold: paint keeps real highlights but cannot flare
+          float over = lum - uShoulderP.x, k = (uShoulderP.x + over / (1.0 + over * uShoulderP.y)) / lum;
           reflectedLight.directDiffuse *= k; reflectedLight.indirectDiffuse *= k; reflectedLight.directSpecular *= k; reflectedLight.indirectSpecular *= k;
         }
         #ifdef USE_CLEARCOAT
-          clearcoatSpecularDirect = min(clearcoatSpecularDirect, vec3(1.4));
+          clearcoatSpecularDirect = min(clearcoatSpecularDirect, vec3(uShoulderP.z));
         #endif
       }`);
   };
