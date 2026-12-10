@@ -274,9 +274,16 @@ class CarVoice {
     this.load = 0; this.popT = 0; this.liftT = 0;
   }
 
+  // Writes a parameter straight to its smoothed value instead of scheduling a setTargetAtTime every frame: WebKit keeps every scheduled
+  // automation event on the parameter's timeline and walks the list, so ~25 events per voice per frame (six voices, 60 fps) made the
+  // audio thread slower and slower the longer a race ran. This is the same one-pole glide done here (time constant tc), with no events.
+  ap(p, target, tc, dt) {
+    const v = p._v === undefined || !(dt > 0) ? target : p._v + (target - p._v) * (1 - Math.exp(-dt / tc));
+    p._v = v; p.value = v;
+  }
   update(s) {
     // s: {rpm, throttle, boost, speed, slip, surface, onCurb, dist, pan, doppler, limiter}
-    const c = this.sys.ctx, t = c.currentTime, sp = this.spec, tc = 0.03;
+    const sp = this.spec, tc = 0.03, dt = s.dt > 0 ? Math.min(s.dt, 0.1) : (s.dt === 0 ? 0 : 1 / 60);
     const rpm = clamp(s.rpm, sp.idle * 0.8, sp.limiter + 200);
     this.load += ((s.throttle > 0.05 ? 0.25 + s.throttle * 0.75 : 0) - this.load) * 0.25;
     const L = this.load;
@@ -285,45 +292,45 @@ class CarVoice {
     const dop = s.doppler || 1;
     for (const k in this.layers) {
       const ly = this.layers[k];
-      ly.src.playbackRate.setTargetAtTime(clamp(rpm / ly.base * dop, 0.25, 6), t, 0.012);
+      this.ap(ly.src.playbackRate, clamp(rpm / ly.base * dop, 0.25, 6), 0.012, dt);
       const on = k.endsWith('On');
       const mix = (k.startsWith('low') ? lo : hi) * (this.player ? (on ? 0.25 + L * 0.75 : 1 - L * 0.85) : (on ? 1 : 0.5 - L * 0.4));
-      ly.g.gain.setTargetAtTime(mix, t, tc);
+      this.ap(ly.g.gain, mix, tc, dt);
     }
     const r = rpm / sp.redline;
-    this.filter.frequency.setTargetAtTime(300 + rpm * (0.32 + 0.4 * L) + L * 1100 * sp.sound.bright, t, tc);
-    this.intakeF.frequency.setTargetAtTime(300 + rpm * 0.35, t, tc);
-    this.intakeG.gain.setTargetAtTime(L * r * 0.12, t, tc);
+    this.ap(this.filter.frequency, 300 + rpm * (0.32 + 0.4 * L) + L * 1100 * sp.sound.bright, tc, dt);
+    this.ap(this.intakeF.frequency, 300 + rpm * 0.35, tc, dt);
+    this.ap(this.intakeG.gain, L * r * 0.12, tc, dt);
     let vol = (0.32 + 0.3 * L + 0.28 * r);
     if (!this.player) { const d = s.dist || 0; vol *= 0.85 / (1 + (d / 14) ** 1.6); }
-    this.out.gain.setTargetAtTime(vol * (s.master ?? 1), t, tc);
-    this.pan.pan.setTargetAtTime(clamp(s.pan || 0, -0.9, 0.9), t, 0.05);
+    this.ap(this.out.gain, vol * (s.master ?? 1), tc, dt);
+    this.ap(this.pan.pan, clamp(s.pan || 0, -0.9, 0.9), 0.05, dt);
     if (this.turbo) {
       const far = (s.master ?? 1) * (this.player ? 1 : 0.85 / (1 + ((s.dist || 0) / 14) ** 1.6));
       if (this.blower) { // supercharger: belt-driven, so its whine tracks the revs and swells with throttle
-        this.turbo.frequency.setTargetAtTime(500 + r * 3300, t, 0.03);
-        this.turboG.gain.setTargetAtTime((0.3 + 0.7 * L) * r * r * (this.player ? 0.014 : 0.005) * far, t, 0.05);
+        this.ap(this.turbo.frequency, 500 + r * 3300, 0.03, dt);
+        this.ap(this.turboG.gain, (0.3 + 0.7 * L) * r * r * (this.player ? 0.014 : 0.005) * far, 0.05, dt);
       } else {
         const b = clamp(s.boost, 0, 1);
-        this.turbo.frequency.setTargetAtTime(900 + b * r * 2600, t, 0.05);
-        this.turboG.gain.setTargetAtTime(b * b * r * (this.player ? 0.018 : 0.006) * far, t, 0.05);
+        this.ap(this.turbo.frequency, 900 + b * r * 2600, 0.05, dt);
+        this.ap(this.turboG.gain, b * b * r * (this.player ? 0.018 : 0.006) * far, 0.05, dt);
       }
     }
     if (this.player) {
       const v = s.speed;
       const slip = clamp(s.slip, 0, 1) * (s.surface <= 1 ? 1 : 0.15) * clamp(v / 5, 0, 1);
-      this.sqF.frequency.setTargetAtTime(900 + slip * 500 + v * 3, t, 0.05);
-      this.sqO.frequency.setTargetAtTime(780 + v * 2 + slip * 160, t, 0.05);
-      this.sqO2.frequency.setTargetAtTime(1180 + v * 2.5, t, 0.05);
-      this.sqG.gain.setTargetAtTime(Math.pow(slip, 1.4) * 0.3, t, 0.04);
-      this.windF.frequency.setTargetAtTime(400 + v * 12, t, 0.1);
-      this.windG.gain.setTargetAtTime(Math.pow(v / 85, 2) * 0.22, t, 0.1);
-      this.roadG.gain.setTargetAtTime(clamp(v / 70, 0, 1) * 0.12, t, 0.1);
+      this.ap(this.sqF.frequency, 900 + slip * 500 + v * 3, 0.05, dt);
+      this.ap(this.sqO.frequency, 780 + v * 2 + slip * 160, 0.05, dt);
+      this.ap(this.sqO2.frequency, 1180 + v * 2.5, 0.05, dt);
+      this.ap(this.sqG.gain, Math.pow(slip, 1.4) * 0.3, 0.04, dt);
+      this.ap(this.windF.frequency, 400 + v * 12, 0.1, dt);
+      this.ap(this.windG.gain, Math.pow(v / 85, 2) * 0.22, 0.1, dt);
+      this.ap(this.roadG.gain, clamp(v / 70, 0, 1) * 0.12, 0.1, dt);
       const off = s.surface >= 2;
-      this.dirtG.gain.setTargetAtTime(off ? clamp(v / 25, 0, 1) * (s.surface === 3 ? 0.34 : 0.2) : 0, t, 0.05);
-      this.dirtF.frequency.setTargetAtTime(s.surface === 3 ? 1500 : 650, t, 0.05);
-      this.curb.frequency.setTargetAtTime(Math.max(8, v / 1.0), t, 0.02);
-      this.curbG.gain.setTargetAtTime(s.onCurb ? clamp(v / 20, 0, 1) * 0.3 : 0, t, 0.02);
+      this.ap(this.dirtG.gain, off ? clamp(v / 25, 0, 1) * (s.surface === 3 ? 0.34 : 0.2) : 0, 0.05, dt);
+      this.ap(this.dirtF.frequency, s.surface === 3 ? 1500 : 650, 0.05, dt);
+      this.ap(this.curb.frequency, Math.max(8, v / 1.0), 0.02, dt);
+      this.ap(this.curbG.gain, s.onCurb ? clamp(v / 20, 0, 1) * 0.3 : 0, 0.02, dt);
       // overrun crackle
       if (s.throttle < 0.05 && r > 0.45) this.liftT += s.dt; else this.liftT = 0;
       if (this.liftT > 0.05 && this.liftT < 1.6) {
