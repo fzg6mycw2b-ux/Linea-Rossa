@@ -15,6 +15,9 @@ export const LAT_GRIP = 1.5;
 // Player drift: how long the slide holds after the arrow is let go (s), and how much a held arrow tightens the line
 // (extra share of grip-limited cornering; 0.45 before 2026-12-09, when tight city corners could not be made).
 const DRIFT_HOLD = 0.65, DRIFT_TURN = 0.9;
+// the other arrow past this share of full lock flicks a drift to the other side; the nose then swings at DRIFT_FLICK_RATE
+// (rad/s) for DRIFT_FLICK_TIME s
+const DRIFT_FLICK_AT = 0.5, DRIFT_FLICK_TIME = 0.45, DRIFT_FLICK_RATE = 3.2;
 const HELPER_K = 1.4, HELPER_RATE = 3.2;
 // arcade cornering on top of the tyres (player helper): full-arrow turn rate (rad/s) and how much of the extra
 // lateral acceleration is paid back as speed loss
@@ -423,48 +426,69 @@ export class Vehicle {
 
   // Arcade drift. The tyre model alone makes a slide scrub off speed and spin or snap back; here, while drifting,
   // the car's angle to its path and the path's curvature are steered directly: the arrow into the turn holds a
-  // bigger angle and a tighter line, letting go (or steering the other way) straightens it out. Speed comes from
-  // the engine minus a modest scrub, so a drift costs a little speed and turns tighter than grip alone.
+  // bigger angle and a tighter line, letting go straightens it out. Speed comes from the engine minus a modest
+  // scrub, so a drift costs a little speed and turns tighter than grip alone.
+  // The drift is signed (D.dir = the way the path bends, D.B = the nose's angle to the path, + = nose into the bend),
+  // so the other arrow while sliding is a FLICK: the path swings through straight to the other side, the nose whips
+  // across (faster than a plain angle change, with a little weight-transfer speed loss), and the slide carries on in
+  // the new direction, link after link. Gas widens the angle, lifting tightens it, a firm brake lets the tyres catch.
   driftStep(dt, input, speed, vLongPre, rawDrive, brakeTotal, drag, x0, z0, h0, slip0) {
     const s = this.spec, W = this.wheels;
-    const D = this.dr || (this.dr = { on: false, sgn: 1, beta: 0, calm: 0, exit: false });
+    const D = this.dr || (this.dr = { on: false, dir: 1, B: 0, c: 0, calm: 0, exit: false, flick: 0, lock: 0 });
     const u = this.steerInput;
     if (!D.on) {
       if (input.handbrake && speed > 11 && vLongPre > 8 && Math.abs(u) > 0.25 && this.gear > 0) {
-        D.on = true; D.sgn = Math.sign(u); D.calm = 0; D.exit = false;
-        D.beta = Math.max(0, -D.sgn * slip0);
+        D.on = true; D.dir = Math.sign(u); D.calm = 0; D.exit = false; D.flick = 0; D.lock = 0;
+        D.B = D.dir * Math.max(0, -D.dir * slip0);
+        D.c = 0;
         this.events.push({ type: 'drift' });
       } else { this.drifting = 0; return; }
     }
-    const sg = D.sgn, along = u * sg;                         // > 0: arrow held into the drift
-    if (along < -0.35 || speed < 7 || this.gear <= 0) D.exit = true;
+    D.lock = Math.max(0, D.lock - dt); D.flick = Math.max(0, D.flick - dt);
+    // the other arrow, held clearly, while there is an angle to swing from: flick to the other side
+    if (-u * D.dir > DRIFT_FLICK_AT && Math.abs(D.B) > 0.1 && speed > 9 && this.gear > 0 && D.lock <= 0) {
+      D.dir = -D.dir; D.flick = DRIFT_FLICK_TIME; D.lock = 0.3; D.exit = false; D.calm = 0;
+      if (input.handbrake) D.B += D.dir * 0.08;   // handbrake on the flick: a bigger kick
+      this.events.push({ type: 'flick' });
+    }
+    const sg = D.dir, along = u * sg;                         // > 0: arrow held into the drift
+    const braking = this.brake > 0.6 && this.throttle < 0.2;
+    if (speed < 7 || this.gear <= 0 || braking) D.exit = true;
     if (Math.abs(u) < 0.12 && !input.handbrake) { D.calm += dt; if (D.calm > DRIFT_HOLD) D.exit = true; } else D.calm = 0; // arrow let go: the slide carries on a moment on a wider line
-    if (D.exit && along > 0.4 && D.beta > 0.12 && speed > 9) D.exit = false;   // caught it again
-    const bT = D.exit ? 0 : 0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0);
-    D.beta += clamp(bT - D.beta, -(D.exit ? 1.2 : 1.8) * dt, 1.5 * dt);   // the tyres catch gently on the way out
+    if (D.exit && !braking && along > 0.4 && Math.abs(D.B) > 0.12 && speed > 9) D.exit = false;   // caught it again
+    const thr = clamp(this.throttle, 0, 1);
+    const mag = D.exit ? 0 : clamp(0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0) + 0.1 * (thr - 0.55), 0.18, 0.7);
+    // the angle (measured into the drift's own direction) moves toward its target at a limited rate: quicker during a
+    // flick, where it also eases in to the target so the nose lands softly, and gentle when the tyres catch
+    const B0 = D.B, Bd = D.B * sg, gap = mag - Bd;
+    const rate = gap > 0 ? (D.flick > 0 ? Math.min(DRIFT_FLICK_RATE, Math.abs(gap) * 9 + 0.3) : 1.5) : (D.exit ? 1.2 : 1.8);
+    D.B = (Bd + clamp(gap, -rate * dt, rate * dt)) * sg;
+    const swing = Math.abs(D.B - B0) / dt;                      // how fast the nose is moving across (rad/s)
     const gAvg = (W[0].grip + W[1].grip + W[2].grip + W[3].grip) / 4;
     const aGrip = s.mu * gAvg * LAT_GRIP * G * (1 + s.downforce * speed * speed * 1.6 / (this.m * G));
-    const aD = D.exit ? aGrip * 0.7 * clamp(D.beta / 0.3, 0, 1) : aGrip * (0.8 + DRIFT_TURN * clamp(along, 0, 1)); // arrow held: a tighter line
+    const aD = D.exit ? aGrip * 0.7 * clamp(Math.abs(D.B) / 0.3, 0, 1) : aGrip * (0.8 + DRIFT_TURN * clamp(along, 0, 1)); // arrow held: a tighter line
+    // the path's bend follows the wanted bend with a little inertia, so a flick swings it through straight, not in a jump
+    D.c += (sg * aD - D.c) * Math.min(1, dt * (D.flick > 0 ? 5.5 : 9));
     const thrust = Math.max(0, rawDrive) / this.m * 0.7;
-    const scrub = 1.5 + 4 * D.beta + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0);
+    const scrub = 1.5 + 4 * Math.abs(D.B) + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0) + (D.flick > 0 ? 3 : 0);
     let v = speed + (thrust - scrub - brakeTotal / this.m - drag / this.m - (this.slopeF || 0) * G) * dt;
     v = Math.max(0, v);
     // at a standstill atan2(0, 0) is 0 and would snap the car toward +Z: carry on from the heading and slip angle instead
-    const phi = (speed > 0.5 ? Math.atan2(this.vx0, this.vz0) : h0 + sg * D.beta) - sg * (aD / Math.max(v, 5)) * dt;
-    const head = phi - sg * D.beta;
+    const phi = (speed > 0.5 ? Math.atan2(this.vx0, this.vz0) : h0 + D.B) - (D.c / Math.max(v, 5)) * dt;
+    const head = phi - D.B;
     this.vx = Math.sin(phi) * v; this.vz = Math.cos(phi) * v;
     let dh = head - h0; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
     this.heading = h0 + dh;
     this.yawRate = -dh / dt;
     this.x = x0 + this.vx * dt; this.z = z0 + this.vz * dt;
-    this.ay += (sg * aD - this.ay) * Math.min(1, dt * 8);
+    this.ay += (D.c - this.ay) * Math.min(1, dt * 8);
     this.ax += ((v - speed) / dt - this.ax) * Math.min(1, dt * 8);
-    this.steer = clamp(-sg * D.beta * 0.85, -s.maxSteer, s.maxSteer);   // front wheels point down the road: countersteer
-    const sl = clamp(D.beta * 2.4, 0, 1) * clamp(v / 8, 0, 1);
+    this.steer = clamp(-D.B * 0.85, -s.maxSteer, s.maxSteer);   // front wheels point down the road: countersteer
+    const sl = clamp(Math.abs(D.B) * 2.4 + swing * 0.12, 0, 1) * clamp(v / 8, 0, 1);
     W[2].slip = Math.max(W[2].slip, sl); W[3].slip = Math.max(W[3].slip, sl);
     W[0].slip = Math.max(W[0].slip, sl * 0.35); W[1].slip = Math.max(W[1].slip, sl * 0.35);
     this.spin = 0;
-    if (D.exit && D.beta < 0.03) { D.on = false; this.yawRate = -sg * aD / Math.max(v, 5) * 0.5; }
-    this.drifting = D.on ? D.beta : 0;
+    if (D.exit && Math.abs(D.B) < 0.03) { D.on = false; this.yawRate = -Math.sign(D.c || sg) * aD / Math.max(v, 5) * 0.5; D.B = 0; D.c = 0; }
+    this.drifting = D.on ? Math.abs(D.B) : 0;
   }
 }

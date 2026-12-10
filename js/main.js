@@ -537,6 +537,14 @@ function handleVehEvent(c, e) {
   if (!c.player) return;
   if (e.type === 'blowoff') audio.blowoff(e.amount);
   if (e.type === 'shift') { audio.shiftClunk(); if (e.dir > 0 && c.veh.throttle > 0.6) audio.pop(0.5); }
+  if (e.type === 'flick') { // a drift swung to the other side: a little kick, and the chain pays
+    addTrauma(0.16);
+    if (drift && drift.active) {
+      drift.chain++; drift.mult = Math.min(5, drift.mult + 1); drift.time = Math.max(drift.time, (drift.mult - 1) * 2.2);
+      drift.points += 120 * drift.chain * drift.mult;
+      showMsg('Flick', `link x${drift.chain}`, 0.9);
+    }
+  }
 }
 
 function handleEvent(c, e) {
@@ -605,12 +613,12 @@ function bankDrift() {
   if (!drift.active) return;
   const p = Math.round(drift.points);
   if (p > 50) { drift.total += p; drift.best = Math.max(drift.best, p); showMsg(`+${p.toLocaleString()}`, drift.mult > 1 ? `x${drift.mult} combo` : 'Nice drift', 1.4); }
-  drift.active = false; drift.points = 0; drift.mult = 1;
+  drift.active = false; drift.points = 0; drift.mult = 1; drift.chain = 0;
 }
 function loseDrift(why) {
   if (!drift.active) return;
   showMsg(why, 'Drift lost', 1.2);
-  drift.active = false; drift.points = 0; drift.mult = 1;
+  drift.active = false; drift.points = 0; drift.mult = 1; drift.chain = 0;
 }
 
 // ---- ghost ----
