@@ -200,20 +200,39 @@ export class FX {
 
 // Post pass that draws the live smoke (see the note at the top) right after the scene, before bloom, as before.
 // Smoke pixel density is half the scene's but never under 1 per CSS pixel: 1.5x on a 3x phone at Max.
+// A long slide keeps a few hundred puffs alive and they stack: how many times over the smoke buffer gets painted ("overdraw")
+// is what the phone's GPU pays for. When that gets very high the buffer is drawn a little smaller (the puffs are soft blurs,
+// so it is hard to see), and it goes back to full size as soon as the cloud thins out.
+const SMOKE_LEVELS = [1, 0.82, 0.68];
 export class SmokePass extends Pass {
   constructor(getFx, camera) {
     super();
     this.needsSwap = false; this.getFx = getFx; this.camera = camera; this.cc = new THREE.Color();
     this.rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+    this.level = 0; this.over = 0;
     this.quad = new FullScreenQuad(new THREE.ShaderMaterial({
       vertexShader: COMPOSITE_VS, fragmentShader: COMPOSITE_FS, uniforms: { tSmoke: { value: this.rt.texture } },
       depthTest: false, depthWrite: false, transparent: true,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     }));
   }
+  // overdraw estimate: summed projected puff areas over the screen area (independent of the buffer's own size)
+  measure(fx, renderer, readBuffer) {
+    const c = this.camera.position, sc = fx.smokeMat.uniforms.scale.value, pos = fx.pos, size = fx.size, al = fx.alpha;
+    let area = 0;
+    for (let i = 0, n = fx.N; i < n; i++) {
+      if (al[i] < 0.004) continue;
+      const dx = pos[i * 3] - c.x, dy = pos[i * 3 + 1] - c.y, dz = pos[i * 3 + 2] - c.z, d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const px = Math.min(size[i] * sc / Math.max(d, 1), 900); area += px * px;
+    }
+    const o = area / Math.max(1, readBuffer.width * readBuffer.height), L = this.level;
+    this.over += (o - this.over) * 0.15; // smoothed, so one puff drifting past doesn't flip the level
+    const v = fx.over = this.over;
+    if (L < 2 && v > (L === 0 ? 2.5 : 4.5)) this.level = L + 1; else if (L > 0 && v < (L === 2 ? 3.2 : 1.8)) this.level = L - 1;
+  }
   size(renderer, readBuffer) {
     const W = readBuffer.width, H = readBuffer.height, pr = renderer.getPixelRatio();
-    const k = Math.min(1, Math.max(1, pr / 2) / pr);
+    const k = Math.min(1, Math.max(1, pr / 2) / pr) * SMOKE_LEVELS[this.level];
     const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
     if (this.rt.width !== w || this.rt.height !== h) this.rt.setSize(w, h);
     return W;
@@ -221,6 +240,7 @@ export class SmokePass extends Pass {
   render(renderer, writeBuffer, readBuffer) {
     const fx = this.getFx();
     if (!fx || !fx.live || !readBuffer.depthTexture) return; // no smoke alive: costs nothing
+    this.measure(fx, renderer, readBuffer);
     const W = this.size(renderer, readBuffer), u = fx.smokeMat.uniforms;
     u.k.value = this.rt.width / W; u.tDepth.value = readBuffer.depthTexture; u.invRes.value.set(1 / this.rt.width, 1 / this.rt.height);
     renderer.getClearColor(this.cc); const ca = renderer.getClearAlpha(), ac = renderer.autoClear;

@@ -132,7 +132,7 @@ function adaptResolution(ms) {
   const avg = perf.acc / perf.n; perf.acc = perf.n = perf.t = 0; perf.last = avg;
   const prev = resScale;
   // down at once, up only after three fast windows in a row: stepping back and forth reallocates the render targets every 2 s
-  if (avg > 21) { perf.fast = 0; resScale = Math.max(S.quality === 'max' ? 0.67 : 0.8, resScale - 0.07); }
+  if (avg > 21) { perf.fast = 0; resScale = Math.max(S.quality === 'max' ? 0.62 : 0.72, resScale - 0.07); }
   else if (avg < 13.5) { if (++perf.fast >= 3) { perf.fast = 0; resScale = Math.min(1, resScale + 0.05); } }
   else perf.fast = 0;
   if (resScale !== prev) { const pr = pixelRatio(); renderer.setPixelRatio(pr); composer.setPixelRatio(pr); composer.setSize(innerWidth, innerHeight); }
@@ -1450,7 +1450,7 @@ function menuFrame(dt) {
     setLoading(false);
     showScreen('menu');
     requestAnimationFrame(frame);
-    window.__game = { get cur() { return cur; }, get showcase() { return showcase; }, menuGrid, cine, makeShot, music, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
+    window.__game = { get smokePass() { return smokePass; }, get cur() { return cur; }, get showcase() { return showcase; }, menuGrid, cine, makeShot, music, THREE_V: THREE.Vector3, warpDrive(sec, fn) { // test hook: drive the player through the real input path, fn(player, t) -> {dir, gas, brake}
         testAuto = false; warping = true; let t = 0; try { for (; t < sec; t += 1 / 60) { const g = fn(player, t); input.dir = g.dir; input.hold.gas = g.gas; input.hold.brake = g.brake; input.hold.hb = g.hb ? 1 : 0; update(1 / 60, input.read(1 / 60)); } } finally { warping = false; input.dir = 0; input.hold.gas = input.hold.brake = input.hold.hb = 0; } return { t }; }, scene, renderer, get composer() { return composer; }, get phase() { return phase; }, get player() { return player; }, get cars() { return cars; }, S, startSession, goMenu, loadTrack, input, camera,
       breakdown() { // triangles per top-level scene object, biggest first (test hook)
         const tri = o => { let n = 0; o.traverse(m => { if (m.isMesh && m.visible) { const g = m.geometry, c = g.index ? g.index.count : g.attributes.position.count; n += (c / 3) * (m.isInstancedMesh ? m.count : 1); } }); return n; };
