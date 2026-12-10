@@ -232,6 +232,7 @@ async function loadTrack(id, force = false) {
   const world = (def.env.city ? buildCity : buildWorld)(renderer, scene, tk.T, tk.G, S.quality);
   bloom.strength = bloomStrength = def.env.bloom || 0.38;
   bloom.highPassUniforms.maxBright.value = bloomCap = def.env.bloomCap || 30000;
+  carShoulder.value = def.env.city ? 1 : 0;
   const fx = new FX(scene, S.quality);
   fx.smokeMat.uniforms.uLight.value = def.env.smokeLight || 1; // night: smoke lit by the street, not glowing white
   cur = { id: def.id, ...tk, world, fx };
@@ -283,12 +284,41 @@ function makeCar(spec, color, opts = {}) {
 }
 // A track may give cars their own reflections (the day tracks: see world.js carEnv); otherwise they use the scene's.
 // Materials can be shared between cars and kept across tracks, so this sets or clears them every time.
+// Night-city glare: the floodlight and lamp point lights, the player's headlight beam and the clear coat can push lit paint
+// (white cars above all) to many times white, and bloom then smears it over half the screen. On tracks that ask for it the car
+// materials roll their lit colour off softly above a knee (like a film shoulder, ceiling just under the bloom threshold) and limit the clear-coat highlight. Emissive lights
+// (tail, head, brake lamps) are not touched. One shared uniform switches it, so cars carry no per-track shaders.
+const carShoulder = { value: 0 };
+function patchShoulder(m) {
+  if (m.userData.shoulder) return;
+  m.userData.shoulder = true;
+  const prev = m.onBeforeCompile, key = m.customProgramCacheKey;
+  m.onBeforeCompile = function (sh, r) {
+    if (prev) prev.call(this, sh, r);
+    sh.uniforms.uShoulder = carShoulder;
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'uniform float uShoulder;\nvoid main() {').replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      if (uShoulder > 0.5) {
+        vec3 Lt = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + reflectedLight.directSpecular + reflectedLight.indirectSpecular;
+        float lum = max(max(Lt.r, Lt.g), Lt.b);
+        if (lum > 0.65) { // ceiling about 0.9, just under the bloom threshold (0.92): lit paint never feeds bloom, only real lights do
+          float over = lum - 0.65, k = (0.65 + over / (1.0 + over * 4.0)) / lum;
+          reflectedLight.directDiffuse *= k; reflectedLight.indirectDiffuse *= k; reflectedLight.directSpecular *= k; reflectedLight.indirectSpecular *= k;
+        }
+        #ifdef USE_CLEARCOAT
+          clearcoatSpecularDirect = min(clearcoatSpecularDirect, vec3(1.4));
+        #endif
+      }`);
+  };
+  m.customProgramCacheKey = function () { return (key ? key.call(this) : '') + 'shoulder'; };
+  m.needsUpdate = true;
+}
 function applyCarEnv(root) {
   const ce = cur && cur.world.carEnv;
   root.traverse(o => {
     if (!o.isMesh) return;
     for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
       if (!m || !m.isMeshStandardMaterial) continue;
+      patchShoulder(m);
       if (m.userData.ownEnv === undefined) m.userData.ownEnv = m.envMap, m.userData.ownEnvI = m.envMapIntensity;
       if (m.userData.ownEnv) continue; // a material with its own map keeps it
       const map = ce ? ce.map : null;
@@ -403,7 +433,7 @@ async function startSession(sameField = false) {
   }
   raceTime = 0; finishOrder = []; resultsShown = false; doneTimer = 0;
   countdown = 0; lightsOn = 0; goDelay = 0.6 + Math.random() * 0.9;
-  phase = 'countdown';
+  phase = 'countdown'; voiceMaster = 0.4;
   drift = S.mode === 'drift' ? { points: 0, mult: 1, time: 0, calm: 0, active: false, total: 0, best: 0, chain: 0 } : null;
   // ghost
   ghost = S.mode === 'trial' ? store.get(`ghost_${cur.id}`, null) : null;
@@ -444,7 +474,8 @@ const pIn = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: false, 
 
 function holdOnGrid(c, inp, dt) {
   const v = c.veh, s = c.spec;
-  const tgt = s.idle + inp.throttle * (s.redline * 0.78 - s.idle);
+  const thr = c.player ? inp.throttle : Math.min(inp.throttle, 0.5); // rivals idle up to a lazy rev, not a full-throttle scream
+  const tgt = s.idle + thr * (s.redline * 0.78 - s.idle);
   v.rpm += (tgt - v.rpm) * Math.min(1, dt * (tgt > v.rpm ? 7 : 3.5));
   if (v.rpm > s.limiter) v.rpm = s.limiter - 400;
   v.throttle = inp.throttle; v.boost += (inp.throttle * 0.5 - v.boost) * dt * 2;
@@ -771,7 +802,10 @@ function emitFx(c, dt) {
   }
 }
 
+// engine level: low while the cars sit on the grid (six engines at one spot add up), then swells back as the race starts
+let voiceMaster = 0.4;
 function updateVoices(dt) {
+  voiceMaster += ((phase === 'countdown' ? 0.4 : 1) - voiceMaster) * (1 - Math.exp(-dt * (phase === 'countdown' ? 6 : 1.6)));
   const camYaw = Math.atan2(camera.getWorldDirection(tmpV).x, tmpV.z);
   for (const c of cars) {
     if (!c.voice) continue;
@@ -779,7 +813,7 @@ function updateVoices(dt) {
     const inp = c.lastIn || pIn;
     let slip = 0; for (const w of v.wheels) slip = Math.max(slip, w.slip);
     if (c.player) {
-      c.voice.update({ rpm: v.rpm, throttle: phase === 'done' && c.finished ? Math.min(v.throttle, 0.3) : v.throttle, boost: v.boost, speed: v.speed, slip, surface: c.offRoad >= 2 ? c.surf[2].type : 0, onCurb: c.onCurb, dt, master: 1 });
+      c.voice.update({ rpm: v.rpm, throttle: phase === 'done' && c.finished ? Math.min(v.throttle, 0.3) : v.throttle, boost: v.boost, speed: v.speed, slip, surface: c.offRoad >= 2 ? c.surf[2].type : 0, onCurb: c.onCurb, dt, master: voiceMaster });
     } else {
       const dx = v.x - camera.position.x, dz = v.z - camera.position.z, d = Math.hypot(dx, dz);
       const ang = Math.atan2(dx, dz) - camYaw;
@@ -788,7 +822,7 @@ function updateVoices(dt) {
       const pv = player ? player.veh : { vx: 0, vz: 0 };
       const rel = d > 0.1 ? ((v.vx - pv.vx) * dx + (v.vz - pv.vz) * dz) / d : 0;
       const dop = clamp(343 / (343 + rel), 0.85, 1.15);
-      c.voice.update({ rpm: v.rpm, throttle: v.throttle, boost: v.boost, speed: v.speed, slip, dist: d, pan, doppler: dop, dt, master: 1 });
+      c.voice.update({ rpm: v.rpm, throttle: v.throttle, boost: v.boost, speed: v.speed, slip, dist: d, pan, doppler: dop, dt, master: voiceMaster });
     }
   }
 }
