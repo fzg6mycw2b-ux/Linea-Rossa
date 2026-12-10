@@ -434,7 +434,7 @@ async function startSession(sameField = false) {
   }
   raceTime = 0; finishOrder = []; resultsShown = false; doneTimer = 0;
   countdown = 0; lightsOn = 0; goDelay = 0.6 + Math.random() * 0.9;
-  phase = 'countdown'; voiceMaster = 0.4;
+  phase = 'countdown'; voiceMaster = 0.3; rivalMaster = 0.12;
   drift = S.mode === 'drift' ? { points: 0, mult: 1, time: 0, calm: 0, active: false, total: 0, best: 0, chain: 0 } : null;
   // ghost
   ghost = S.mode === 'trial' ? store.get(`ghost_${cur.id}`, null) : null;
@@ -475,11 +475,11 @@ const pIn = { throttle: 0, brake: 0, steer: 0, handbrake: false, analog: false, 
 
 function holdOnGrid(c, inp, dt) {
   const v = c.veh, s = c.spec;
-  const thr = c.player ? inp.throttle : Math.min(inp.throttle, 0.5); // rivals idle up to a lazy rev, not a full-throttle scream
+  const thr = c.player ? inp.throttle : Math.min(inp.throttle, 0.16); // rivals just idle with a slight lift, not a scream (six engines in one place)
   const tgt = s.idle + thr * (s.redline * 0.78 - s.idle);
   v.rpm += (tgt - v.rpm) * Math.min(1, dt * (tgt > v.rpm ? 7 : 3.5));
   if (v.rpm > s.limiter) v.rpm = s.limiter - 400;
-  v.throttle = inp.throttle; v.boost += (inp.throttle * 0.5 - v.boost) * dt * 2;
+  v.throttle = thr; v.boost += (thr * 0.5 - v.boost) * dt * 2;
   v.lastThr = v.throttle;
 }
 
@@ -539,7 +539,7 @@ function handleVehEvent(c, e) {
   if (e.type === 'blowoff') audio.blowoff(e.amount);
   if (e.type === 'shift') { audio.shiftClunk(); if (e.dir > 0 && c.veh.throttle > 0.6) audio.pop(0.5); }
   if (e.type === 'flick') { // a drift swung to the other side: a little kick, and the chain pays
-    addTrauma(0.16);
+    addTrauma(0.09);
     if (drift && drift.active) {
       drift.chain++; drift.mult = Math.min(5, drift.mult + 1); drift.time = Math.max(drift.time, (drift.mult - 1) * 2.2);
       drift.points += 120 * drift.chain * drift.mult;
@@ -812,9 +812,10 @@ function emitFx(c, dt) {
 }
 
 // engine level: low while the cars sit on the grid (six engines at one spot add up), then swells back as the race starts
-let voiceMaster = 0.4;
+let voiceMaster = 0.3, rivalMaster = 0.12;
 function updateVoices(dt) {
-  voiceMaster += ((phase === 'countdown' ? 0.4 : 1) - voiceMaster) * (1 - Math.exp(-dt * (phase === 'countdown' ? 6 : 1.6)));
+  const cd = phase === 'countdown', ek = 1 - Math.exp(-dt * (cd ? 6 : 1.6));
+  voiceMaster += ((cd ? 0.3 : 1) - voiceMaster) * ek; rivalMaster += ((cd ? 0.12 : 1) - rivalMaster) * ek;
   const camYaw = Math.atan2(camera.getWorldDirection(tmpV).x, tmpV.z);
   for (const c of cars) {
     if (!c.voice) continue;
@@ -831,7 +832,7 @@ function updateVoices(dt) {
       const pv = player ? player.veh : { vx: 0, vz: 0 };
       const rel = d > 0.1 ? ((v.vx - pv.vx) * dx + (v.vz - pv.vz) * dz) / d : 0;
       const dop = clamp(343 / (343 + rel), 0.85, 1.15);
-      c.voice.update({ rpm: v.rpm, throttle: v.throttle, boost: v.boost, speed: v.speed, slip, dist: d, pan, doppler: dop, dt, master: voiceMaster });
+      c.voice.update({ rpm: v.rpm, throttle: v.throttle, boost: v.boost, speed: v.speed, slip, dist: d, pan, doppler: dop, dt, master: rivalMaster });
     }
   }
 }

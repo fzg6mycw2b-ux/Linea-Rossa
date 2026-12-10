@@ -14,10 +14,10 @@ function pac(alpha, B, C) {
 export const LAT_GRIP = 1.5;
 // Player drift: how long the slide holds after the arrow is let go (s), and how much a held arrow tightens the line
 // (extra share of grip-limited cornering; 0.45 before 2026-12-09, when tight city corners could not be made).
-const DRIFT_HOLD = 0.45, DRIFT_OPP = 0.12, DRIFT_ACTIVE = 0.4, DRIFT_TURN = 1.3;
+const DRIFT_HOLD = 0.36, DRIFT_OPP = 0.12, DRIFT_ACTIVE = 0.4, DRIFT_TURN = 1.3;
 // the other arrow past this share of full lock flicks a drift to the other side; the nose then swings at DRIFT_FLICK_RATE
 // (rad/s) for DRIFT_FLICK_TIME s
-const DRIFT_FLICK_AT = 0.5, DRIFT_FLICK_TIME = 0.45, DRIFT_FLICK_RATE = 3.2;
+const DRIFT_FLICK_AT = 0.5, DRIFT_FLICK_TIME = 0.7, DRIFT_FLICK_RATE = 2.3, DRIFT_FLICK_ACC = 9, DRIFT_FLICK_BEND = 3.2;
 const HELPER_K = 1.4, HELPER_RATE = 3.2;
 // arcade cornering on top of the tyres (player helper): full-arrow turn rate (rad/s) and how much of the extra
 // lateral acceleration is paid back as speed loss
@@ -452,7 +452,7 @@ export class Vehicle {
     D.held = u * D.dir > 0.4 || input.handbrake ? DRIFT_ACTIVE : Math.max(0, (D.held || 0) - dt);
     D.opp = D.held > 0 && -u * D.dir > DRIFT_FLICK_AT ? (D.opp || 0) + dt : 0;
     if (D.opp > DRIFT_OPP && Math.abs(D.B) > 0.2 && speed > 9 && this.gear > 0 && D.lock <= 0) {
-      D.dir = -D.dir; D.flick = DRIFT_FLICK_TIME; D.lock = 0.3; D.exit = false; D.calm = 0; D.opp = 0;
+      D.dir = -D.dir; D.flick = DRIFT_FLICK_TIME; D.lock = 0.4; D.w = 0; D.exit = false; D.calm = 0; D.opp = 0;
       if (input.handbrake) D.B += D.dir * 0.08;   // handbrake on the flick: a bigger kick
       this.events.push({ type: 'flick' });
     }
@@ -463,19 +463,23 @@ export class Vehicle {
     if (D.exit && !braking && along > 0.4 && Math.abs(D.B) > 0.12 && speed > 9) D.exit = false;   // caught it again
     const thr = clamp(this.throttle, 0, 1);
     const straighten = D.flick <= 0 && D.held <= 0 && along < -0.25 && !input.handbrake;   // steering out of the drift: the angle closes up
-    const mag = D.exit || straighten ? 0 : clamp(0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0) + 0.1 * (thr - 0.55), 0.18, 0.7);
+    const mag = D.exit || straighten ? 0 : D.opp > 0 ? Math.abs(D.B) : clamp(0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0) + 0.1 * (thr - 0.55), 0.18, 0.7);
     if (straighten && Math.abs(D.B) < 0.1) D.exit = true;
     // the angle (measured into the drift's own direction) moves toward its target at a limited rate: quicker during a
     // flick, where it also eases in to the target so the nose lands softly, and gentle when the tyres catch
     const B0 = D.B, Bd = D.B * sg, gap = mag - Bd;
-    const rate = gap > 0 ? (D.flick > 0 ? Math.min(DRIFT_FLICK_RATE, Math.abs(gap) * 9 + 0.3) : 1.5) : (D.exit || straighten ? 1.5 : 1.8);
-    D.B = (Bd + clamp(gap, -rate * dt, rate * dt)) * sg;
+    const rate = gap > 0 ? (D.flick > 0 ? DRIFT_FLICK_RATE : 1.5) : (D.exit || straighten ? 1.5 : 1.8);
+    // the nose's swing speed has limited acceleration (gentler in a flick), so it builds up and dies away smoothly: no snap at either end
+    const mv = Math.min(rate, Math.abs(gap) * (D.flick > 0 ? 5 : 8) + 0.1) * Math.sign(gap), acc = D.flick > 0 ? DRIFT_FLICK_ACC : 18;
+    D.w = clamp((D.w || 0) + clamp(mv - (D.w || 0), -acc * dt, acc * dt), -3.5, 3.5);
+    let step = D.w * dt; if (Math.abs(step) > Math.abs(gap) && step * gap > 0) step = gap;
+    D.B = (Bd + step) * sg;
     const swing = Math.abs(D.B - B0) / dt;                      // how fast the nose is moving across (rad/s)
     const gAvg = (W[0].grip + W[1].grip + W[2].grip + W[3].grip) / 4;
     const aGrip = s.mu * gAvg * LAT_GRIP * G * (1 + s.downforce * speed * speed * 1.6 / (this.m * G));
     const aD = D.exit ? aGrip * 0.7 * clamp(Math.abs(D.B) / 0.3, 0, 1) : aGrip * (0.8 + DRIFT_TURN * clamp(along, 0, 1)); // arrow held: a tighter line
     // the path's bend follows the wanted bend with a little inertia, so a flick swings it through straight, not in a jump
-    D.c += (sg * aD - D.c) * Math.min(1, dt * (D.flick > 0 ? 5.5 : 9));
+    D.c += (sg * aD - D.c) * Math.min(1, dt * (D.flick > 0 ? DRIFT_FLICK_BEND : 9));
     const thrust = Math.max(0, rawDrive) / this.m * 0.7;
     const scrub = 1.5 + 4 * Math.abs(D.B) + (1 - gAvg) * 6 + (input.handbrake ? 4.5 : 0) + (D.flick > 0 ? 3 : 0);
     let v = speed + (thrust - scrub - brakeTotal / this.m - drag / this.m - (this.slopeF || 0) * G) * dt;
