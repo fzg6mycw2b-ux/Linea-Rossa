@@ -14,7 +14,7 @@ function pac(alpha, B, C) {
 export const LAT_GRIP = 1.5;
 // Player drift: how long the slide holds after the arrow is let go (s), and how much a held arrow tightens the line
 // (extra share of grip-limited cornering; 0.45 before 2026-12-09, when tight city corners could not be made).
-const DRIFT_HOLD = 0.45, DRIFT_OPP = 0.16, DRIFT_TURN = 0.9;
+const DRIFT_HOLD = 0.45, DRIFT_OPP = 0.12, DRIFT_ACTIVE = 0.4, DRIFT_TURN = 1.3;
 // the other arrow past this share of full lock flicks a drift to the other side; the nose then swings at DRIFT_FLICK_RATE
 // (rad/s) for DRIFT_FLICK_TIME s
 const DRIFT_FLICK_AT = 0.5, DRIFT_FLICK_TIME = 0.45, DRIFT_FLICK_RATE = 3.2;
@@ -26,7 +26,7 @@ export const ARC_SCRUB = 0.1, ARC_RAMP = 0.25, ARC_DELAY = 0.15;
 // share of the grip lost off the tarmac that a held arrow's turn loses with it (grass 0.62 -> 87% of the road turn)
 export const OFFROAD_TURN_LOSS = 0.35;
 // full-arrow turn rate (rad/s) by speed (m/s): 1.5 at town speed, 0.75 from ~115 km/h up
-export const arcTurn = v => 0.86 + 0.8 * clamp((32 - v) / 22, 0, 1);
+export const arcTurn = v => 0.9 + 0.84 * clamp((32 - v) / 22, 0, 1);
 
 export class Vehicle {
   constructor(spec) {
@@ -438,7 +438,7 @@ export class Vehicle {
     const u = this.steerInput;
     if (!D.on) {
       if (input.handbrake && speed > 11 && vLongPre > 8 && Math.abs(u) > 0.25 && this.gear > 0) {
-        D.on = true; D.dir = Math.sign(u); D.calm = 0; D.exit = false; D.flick = 0; D.lock = 0;
+        D.on = true; D.dir = Math.sign(u); D.held = DRIFT_ACTIVE; D.opp = 0; D.calm = 0; D.exit = false; D.flick = 0; D.lock = 0;
         D.B = D.dir * Math.max(0, -D.dir * slip0);
         D.c = 0;
         this.events.push({ type: 'drift' });
@@ -447,8 +447,11 @@ export class Vehicle {
     D.lock = Math.max(0, D.lock - dt); D.flick = Math.max(0, D.flick - dt);
     // the other arrow, held clearly, while there is an angle to swing from: flick to the other side
     // (a quick tap of it only straightens the car so the tyres can catch; it has to be held a moment to flick)
-    D.opp = -u * D.dir > DRIFT_FLICK_AT ? (D.opp || 0) + dt : 0;
-    if (D.opp > DRIFT_OPP && Math.abs(D.B) > 0.1 && speed > 9 && this.gear > 0 && D.lock <= 0) {
+    // 'driving the slide' = the arrow was held into it (or the handbrake is on) a moment ago. Only then does the other arrow flick; after
+    // that (letting it settle, correcting on a straight) the other arrow just straightens the car and the tyres catch.
+    D.held = u * D.dir > 0.4 || input.handbrake ? DRIFT_ACTIVE : Math.max(0, (D.held || 0) - dt);
+    D.opp = D.held > 0 && -u * D.dir > DRIFT_FLICK_AT ? (D.opp || 0) + dt : 0;
+    if (D.opp > DRIFT_OPP && Math.abs(D.B) > 0.2 && speed > 9 && this.gear > 0 && D.lock <= 0) {
       D.dir = -D.dir; D.flick = DRIFT_FLICK_TIME; D.lock = 0.3; D.exit = false; D.calm = 0; D.opp = 0;
       if (input.handbrake) D.B += D.dir * 0.08;   // handbrake on the flick: a bigger kick
       this.events.push({ type: 'flick' });
@@ -459,7 +462,7 @@ export class Vehicle {
     if (Math.abs(u) < 0.12 && !input.handbrake) { D.calm += dt; if (D.calm > DRIFT_HOLD) D.exit = true; } else D.calm = 0; // arrow let go: the slide carries on a moment on a wider line
     if (D.exit && !braking && along > 0.4 && Math.abs(D.B) > 0.12 && speed > 9) D.exit = false;   // caught it again
     const thr = clamp(this.throttle, 0, 1);
-    const straighten = D.flick <= 0 && along < -0.25 && !input.handbrake;   // steering out of the drift: the angle closes up
+    const straighten = D.flick <= 0 && D.held <= 0 && along < -0.25 && !input.handbrake;   // steering out of the drift: the angle closes up
     const mag = D.exit || straighten ? 0 : clamp(0.3 + 0.28 * clamp(along, 0, 1) + (input.handbrake ? 0.1 : 0) + 0.1 * (thr - 0.55), 0.18, 0.7);
     if (straighten && Math.abs(D.B) < 0.1) D.exit = true;
     // the angle (measured into the drift's own direction) moves toward its target at a limited rate: quicker during a

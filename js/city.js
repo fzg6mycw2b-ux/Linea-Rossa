@@ -288,6 +288,7 @@ export function buildCity(renderer, scene, T, G, quality) {
 
   // ---------- environment map: dark sky ringed with lit windows and neon, for car paint and puddles ----------
   const pmrem = new THREE.PMREMGenerator(renderer);
+  let carEnvRT = null;
   {
     const es = new THREE.Scene();
     { const sk = new THREE.Mesh(new THREE.SphereGeometry(400, 24, 12), skyMat); sk.renderOrder = -10; es.add(sk); }
@@ -309,6 +310,24 @@ export function buildCity(renderer, scene, T, G, quality) {
     scene.environment = envRT.texture;
     scene.environmentIntensity = 0.85;
     disposables.push(envRT, pmrem, merged);
+    // low neon bars and a faint city-glow band at the horizon: what the flanks of a car actually see (the windows above sit too high to show from the side). Cars get this richer map; the road keeps the plain one
+    {
+      const br = rng(21), bars = [], bcols = [];
+      for (let k = 0; k < 110; k++) {
+        const a = br() * Math.PI * 2, y = 1.5 + br() * 16, r = 70 + br() * 110, w = 8 + br() * 34, h = 0.5 + br() * 1.1;
+        const g = new THREE.PlaneGeometry(w, h); g.lookAt(new THREE.Vector3(-Math.cos(a), 0, -Math.sin(a))); g.translate(Math.cos(a) * r, y, Math.sin(a) * r);
+        bars.push(g); bcols.push(new THREE.Color(br() < 0.25 ? 0xfff0d8 : NEON[k % NEON.length]).multiplyScalar(0.9 + br() * 1.3));
+      }
+      const bm = mergeGeometries(bars.map((g, k) => { const n = g.attributes.position.count, c = new Float32Array(n * 3); for (let i = 0; i < n; i++) bcols[k].toArray(c, i * 3); g.setAttribute('color', new THREE.BufferAttribute(c, 3)); return g; }));
+      es.add(new THREE.Mesh(bm, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+      const band = new THREE.CylinderGeometry(300, 300, 70, 48, 1, true).translate(0, 25, 0), bp = band.attributes.position, bc = new Float32Array(bp.count * 3), gl = new THREE.Color(0xff7ab8);
+      for (let i = 0; i < bp.count; i++) { const t = Math.max(0, 1 - Math.max(0, bp.getY(i)) / 60); gl.clone().multiplyScalar(0.16 * t * t).toArray(bc, i * 3); }
+      band.setAttribute('color', new THREE.BufferAttribute(bc, 3));
+      es.add(new THREE.Mesh(band, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+      disposables.push(bm, band);
+    }
+    carEnvRT = pmrem.fromScene(es, 0.02, 1, 2000);
+    disposables.push(carEnvRT);
     // the 520 window planes were merged into one geometry, and the street, lamp pools and sky only fed the bake
     for (const g of wins) g.dispose();
     es.traverse(o => { if (o.isMesh && o.geometry !== merged) { o.geometry.dispose(); if (o.material !== skyMat) o.material.dispose(); } });
@@ -954,7 +973,7 @@ export function buildCity(renderer, scene, T, G, quality) {
   const cand = lamps.map(L => ({ x: L.hx, z: L.hz, y: L.y - 0.2, col: new THREE.Color(L.col[0], L.col[1], L.col[2]), I: L.flood ? 2600 : 380, d: 0 }));
   const fwd = new THREE.Vector3();
   const world = {
-    group, sun, sunDir: moonDir, lampMats, seaMat: null,
+    group, carEnv: { map: carEnvRT.texture, intensity: 1.7 }, sun, sunDir: moonDir, lampMats, seaMat: null,
     update(dt, focus, heading = 0) {
       t += dt; U.uTime.value = t;
       sun.position.copy(focus).addScaledVector(moonDir, 250); sun.target.position.copy(focus);
